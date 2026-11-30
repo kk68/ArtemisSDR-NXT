@@ -322,7 +322,29 @@ Write-Host "Configuring $BuildDir$(if ($NoCuda) { ' (CPU-only ASR, no CUDA)' })"
 $asrGpuFlags = if ($NoCuda) {
     "-DENABLE_ASR_CUDA=OFF -DENABLE_ASR_VULKAN=OFF "
 } else {
-    "-DCMAKE_CUDA_ARCHITECTURES=`"$CudaArchitectures`" "
+    $flags = "-DCMAKE_CUDA_ARCHITECTURES=`"$CudaArchitectures`" "
+    # NVCC only accepts host compilers it knows: CUDA 13.1 rejects the
+    # VS 18 (MSVC 14.50) cl.exe that vcvars selects, CMake's CUDA probe then
+    # caches "not found", and the build silently drops to CPU-only ASR.
+    # Point NVCC at the newest VS 2022 (MSVC 14.4x) cl.exe when one is
+    # installed; the C++ code is still compiled by the vcvars toolset.
+    $nvcc = if ($cudaBin) { Join-Path $cudaBin "nvcc.exe" } else { $null }
+    if ($nvcc -and (Test-Path $nvcc)) {
+        $cudaHostCl = Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\14.4*\bin\Hostx64\x64\cl.exe" `
+            -ErrorAction SilentlyContinue |
+            Sort-Object { [version]$_.Directory.Parent.Parent.Parent.Name } -Descending |
+            Select-Object -First 1
+        $flags += "-DCMAKE_CUDA_COMPILER=`"$($nvcc -replace '\\', '/')`" "
+        if ($cudaHostCl) {
+            $flags += "-DCMAKE_CUDA_HOST_COMPILER=`"$($cudaHostCl.FullName -replace '\\', '/')`" "
+        } else {
+            Write-Warning ("No VS 2022 (MSVC 14.4x) compiler found for NVCC; if CMake reports " +
+                "'unsupported Microsoft Visual Studio version', install the VS 2022 C++ build tools.")
+        }
+    } else {
+        Write-Warning "CUDA toolkit not found; ASR will build without the CUDA GPU backend."
+    }
+    $flags
 }
 $configure = "`"$cmake`" -S `"$repo`" -B `"$BuildDir`" -G Ninja " +
     "-DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=`"$QtDir`" " +
