@@ -1,0 +1,1418 @@
+#include "MemoryDialog.h"
+#include "MemoryCommands.h"
+#include "core/MemoryCsvCompat.h"
+#include "core/MemoryFieldValues.h"
+#include "models/RadioModel.h"
+#include "models/SliceModel.h"
+#include "models/TransmitModel.h"
+#include "core/RadioConnection.h"
+#include "ScopedChildWidget.h"
+
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QPushButton>
+#include <QComboBox>
+#include <QStyledItemDelegate>
+#include <QIntValidator>
+#include <QDoubleValidator>
+#include <QLineEdit>
+#include <QLabel>
+#include <QHeaderView>
+#include <QItemSelectionModel>
+#include <QDebug>
+#include <QMessageBox>
+#include <QProgressBar>
+#include <QProgressDialog>
+#include <QPointer>
+#include <QShortcut>
+#include <QSaveFile>
+#include <QSharedPointer>
+#include <QTimer>
+#include <QCloseEvent>
+#include <QKeyEvent>
+#include <QtGlobal>
+
+#include <functional>
+#include "core/ThemeManager.h"
+
+namespace AetherSDR {
+
+namespace {
+
+void showMemoryMessage(QWidget* parent, QMessageBox::Icon icon,
+                       const QString& title, const QString& text)
+{
+    ScopedChildWidget<QMessageBox> boxOwner(parent);
+    QMessageBox& box = *boxOwner.get();
+    box.setIcon(icon);
+    box.setWindowTitle(title);
+    box.setText(text);
+    box.setStandardButtons(QMessageBox::Ok);
+    box.exec();
+}
+
+class MemoryTableItem : public QTableWidgetItem {
+public:
+    using QTableWidgetItem::QTableWidgetItem;
+
+    bool operator<(const QTableWidgetItem& other) const override
+    {
+        const QVariant lhs = data(Qt::UserRole);
+        const QVariant rhs = other.data(Qt::UserRole);
+        if (lhs.isValid() && rhs.isValid())
+            return lhs.toDouble() < rhs.toDouble();
+        return QTableWidgetItem::operator<(other);
+    }
+};
+
+// Combo-box editor for constrained memory fields (Mode, Offset Dir, Tone Mode,
+// Tone Value, Step, Group). For strict fields the combo is locked to the known
+// values; editable fields seed common values but still accept typed input
+// (validated by the radio on commit). The list pops open immediately so picking
+// a value is effectively one click once the cell is being edited.
+class MemoryFieldDelegate : public QStyledItemDelegate {
+public:
+    enum class Validator { None, Int, Double };
+
+    MemoryFieldDelegate(std::function<QStringList()> provider,
+                        bool editable,
+                        Validator validator,
+                        QObject* parent)
+        : QStyledItemDelegate(parent),
+          m_provider(std::move(provider)),
+          m_editable(editable),
+          m_validator(validator)
+    {
+    }
+
+    QWidget* createEditor(QWidget* parent,
+                          const QStyleOptionViewItem& /*option*/,
+                          const QModelIndex& /*index*/) const override
+    {
+        auto* combo = new QComboBox(parent);
+        combo->setEditable(m_editable);
+        combo->setInsertPolicy(QComboBox::NoInsert);
+        if (m_provider)
+            combo->addItems(m_provider());
+        if (m_editable && m_validator == Validator::Int) {
+            combo->setValidator(new QIntValidator(combo));
+        } else if (m_editable && m_validator == Validator::Double) {
+            auto* dv = new QDoubleValidator(combo);
+            dv->setNotation(QDoubleValidator::StandardNotation);
+            dv->setLocale(QLocale::c());
+            combo->setValidator(dv);
+        }
+        // Drop the list open right away so it reads as a one-click pick.
+        QTimer::singleShot(0, combo, [combo]() {
+            if (combo)
+                combo->showPopup();
+        });
+        return combo;
+    }
+
+    void setEditorData(QWidget* editor, const QModelIndex& index) const override
+    {
+        auto* combo = qobject_cast<QComboBox*>(editor);
+        if (!combo) {
+            QStyledItemDelegate::setEditorData(editor, index);
+            return;
+        }
+        const QString value = index.data(Qt::EditRole).toString();
+        const int found = combo->findText(value, Qt::MatchFixedString);
+        if (found >= 0)
+            combo->setCurrentIndex(found);
+        else if (m_editable)
+            combo->setEditText(value);
+        else {
+            // Preserve an out-of-list value (e.g. a legacy/corrupt mode) so the
+            // operator can see it rather than having it silently swapped.
+            combo->insertItem(0, value);
+            combo->setCurrentIndex(0);
+        }
+    }
+
+    void setModelData(QWidget* editor,
+                      QAbstractItemModel* model,
+                      const QModelIndex& index) const override
+    {
+        auto* combo = qobject_cast<QComboBox*>(editor);
+        if (!combo) {
+            QStyledItemDelegate::setModelData(editor, model, index);
+            return;
+        }
+        model->setData(index, combo->currentText().trimmed(), Qt::EditRole);
+    }
+
+private:
+    std::function<QStringList()> m_provider;
+    bool m_editable;
+    Validator m_validator;
+};
+
+bool buildMemoryFieldUpdate(int col, const QTableWidgetItem* item,
+                            QString& commandSuffix, QMap<QString, QString>& kvs)
+{
+    if (!item)
+        return false;
+
+    const QString value = item->text();
+    switch (col) {
+    case 0: {
+        const QString encoded = AetherSDR::encodeMemoryText(value);
+        commandSuffix = "group=" + encoded;
+        kvs["group"] = encoded;
+        return true;
+    }
+    case 1: {
+        const QString encoded = AetherSDR::encodeMemoryText(value);
+        commandSuffix = "owner=" + encoded;
+        kvs["owner"] = encoded;
+        return true;
+    }
+    case 2:
+        commandSuffix = "freq=" + value;
+        kvs["freq"] = value;
+        return true;
+    case 3: {
+        const QString encoded = AetherSDR::encodeMemoryText(value);
+        commandSuffix = "name=" + encoded;
+        kvs["name"] = encoded;
+        return true;
+    }
+    case 4: {
+        const QString mode = MemoryFields::modeToWire(value);
+        commandSuffix = "mode=" + mode;
+        kvs["mode"] = mode;
+        return true;
+    }
+    case 5:
+        commandSuffix = "step=" + value;
+        kvs["step"] = value;
+        return true;
+    case 6: {
+        const QString dir = MemoryFields::offsetDirToWire(value);
+        commandSuffix = "repeater=" + dir;
+        kvs["repeater"] = dir;
+        return true;
+    }
+    case 7:
+        commandSuffix = "repeater_offset=" + value;
+        kvs["repeater_offset"] = value;
+        return true;
+    case 8: {
+        const QString toneMode = MemoryFields::toneModeToWire(value);
+        commandSuffix = "tone_mode=" + toneMode;
+        kvs["tone_mode"] = toneMode;
+        return true;
+    }
+    case 9:
+        commandSuffix = "tone_value=" + value;
+        kvs["tone_value"] = value;
+        return true;
+    case 10: {
+        const QString squelch = item->checkState() == Qt::Checked ? "1" : "0";
+        commandSuffix = "squelch=" + squelch;
+        kvs["squelch"] = squelch;
+        return true;
+    }
+    case 11:
+        commandSuffix = "squelch_level=" + value;
+        kvs["squelch_level"] = value;
+        return true;
+    case 12:
+        commandSuffix = "rx_filter_low=" + value;
+        kvs["rx_filter_low"] = value;
+        return true;
+    case 13:
+        commandSuffix = "rx_filter_high=" + value;
+        kvs["rx_filter_high"] = value;
+        return true;
+    case 14:
+        commandSuffix = "rtty_mark=" + value;
+        kvs["rtty_mark"] = value;
+        return true;
+    case 15:
+        commandSuffix = "rtty_shift=" + value;
+        kvs["rtty_shift"] = value;
+        return true;
+    case 16:
+        commandSuffix = "digl_offset=" + value;
+        kvs["digl_offset"] = value;
+        return true;
+    case 17:
+        commandSuffix = "digu_offset=" + value;
+        kvs["digu_offset"] = value;
+        return true;
+    default:
+        return false;
+    }
+}
+
+QString defaultExportFilePath()
+{
+    const QString baseName = QString("AetherSDR_Memories_%1_v%2.csv")
+        .arg(QDateTime::currentDateTime().toString("MM-dd-yy_hh_mm"))
+        .arg(QCoreApplication::applicationVersion());
+    return QDir::home().filePath(QString("Documents/%1").arg(baseName));
+}
+
+QList<MemoryCsvRecord> currentExportRecords(const QMap<int, MemoryEntry>& memories,
+                                            const QString& filterProfile)
+{
+    QList<MemoryCsvRecord> records;
+    for (auto it = memories.cbegin(); it != memories.cend(); ++it) {
+        const MemoryEntry& memory = it.value();
+        if (!filterProfile.isEmpty() && memory.group != filterProfile)
+            continue;
+        records << MemoryCsvCompat::fromMemoryEntry(memory);
+    }
+
+    std::sort(records.begin(), records.end(),
+              [](const MemoryCsvRecord& lhs, const MemoryCsvRecord& rhs) {
+        if (!qFuzzyCompare(lhs.memory.freq + 1.0, rhs.memory.freq + 1.0))
+            return lhs.memory.freq < rhs.memory.freq;
+        return lhs.memory.index < rhs.memory.index;
+    });
+    return records;
+}
+
+QString selectionHintText()
+{
+#if defined(Q_OS_MACOS)
+    return "Tip: Double-click tunes. Click a selected cell (or F2) to edit; Tab moves between fields. Shift-click selects a range; Command-click adds or removes rows.";
+#else
+    return "Tip: Double-click tunes. Click a selected cell (or F2) to edit; Tab moves between fields. Shift-click selects a range; Ctrl-click adds or removes rows.";
+#endif
+}
+
+QString describeMemory(const MemoryEntry& memory)
+{
+    const QString label = memory.name.trimmed().isEmpty()
+        ? QString("Memory %1").arg(memory.index)
+        : memory.name.trimmed();
+    return QString("%1 (%2 MHz)").arg(label, QString::number(memory.freq, 'f', 6));
+}
+
+QString describeImportedMemory(const MemoryEntry& memory)
+{
+    const QString label = memory.name.trimmed();
+    if (!label.isEmpty())
+        return QString("%1 (%2 MHz)").arg(label, QString::number(memory.freq, 'f', 6));
+    if (memory.freq > 0.0)
+        return QString("%1 MHz").arg(QString::number(memory.freq, 'f', 6));
+    return "Unnamed memory";
+}
+
+QString formatImportIssue(const QString& rowLabel,
+                          const QString& message,
+                          const QString& detail = QString())
+{
+    const QString normalizedDetail = detail.simplified();
+    return normalizedDetail.isEmpty()
+        ? QString("%1: %2").arg(rowLabel, message)
+        : QString("%1: %2 (%3)").arg(rowLabel, message, normalizedDetail);
+}
+
+} // namespace
+
+static const QStringList COLUMNS = {
+    "Group", "Owner", "Frequency", "Name", "Mode", "Step",
+    "Offset Dir", "Repeater Offset", "Tone Mode", "Tone Value",
+    "Squelch", "Squelch Level", "RX Filter Low", "RX Filter High",
+    "RTTY Mark", "RTTY Shift", "DIGL Offset", "DIGU Offset"
+};
+
+MemoryDialog::MemoryDialog(RadioModel* model, QWidget* parent)
+    : PersistentDialog("Memory Channels", "MemoryDialogGeometry", parent),
+      m_model(model)
+{
+    theme::setContainer(this, QStringLiteral("dialog/memory"));
+    resize(1000, 500);
+
+    auto* root = new QVBoxLayout(bodyWidget());
+
+    // ── Search + profile filter ──────────────────────────────────────────
+    auto* filterRow = new QHBoxLayout;
+    filterRow->addWidget(new QLabel("Search:"));
+    m_searchEdit = new QLineEdit;
+    m_searchEdit->setPlaceholderText("Type a memory name and press Enter");
+    m_searchEdit->setClearButtonEnabled(true);
+    m_searchEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_searchEdit->installEventFilter(this);
+    filterRow->addWidget(m_searchEdit, 1);
+    filterRow->addWidget(new QLabel("Profile:"));
+    m_filterCombo = new QComboBox;
+    m_filterCombo->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    rebuildFilterCombo();
+    filterRow->addWidget(m_filterCombo);
+    root->addLayout(filterRow);
+
+    connect(m_searchEdit, &QLineEdit::textChanged,
+            this, [this](const QString&) { populateTable(); });
+    connect(m_searchEdit, &QLineEdit::returnPressed,
+            this, [this]() { activateMemoryRow(m_table ? m_table->currentRow() : -1); });
+    connect(m_filterCombo, &QComboBox::currentIndexChanged,
+            this, [this](int) { populateTable(); });
+
+    // ── Table ─────────────────────────────────────────────────────────────
+    m_table = new QTableWidget(0, COLUMNS.size());
+    m_table->setHorizontalHeaderLabels(COLUMNS);
+    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_table->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    // Cells edit in place: click a selected cell, press F2/Enter on the keyboard
+    // focus, or just start typing. Double-click stays reserved for "tune", so it
+    // is deliberately not an edit trigger.
+    m_table->setEditTriggers(QAbstractItemView::SelectedClicked
+                             | QAbstractItemView::EditKeyPressed
+                             | QAbstractItemView::AnyKeyPressed);
+    m_table->setTabKeyNavigation(true);
+    m_table->horizontalHeader()->setStretchLastSection(true);
+    m_table->verticalHeader()->setVisible(false);
+    m_table->setAlternatingRowColors(true);
+    m_table->setSortingEnabled(false);
+    m_table->installEventFilter(this);
+    m_table->viewport()->installEventFilter(this);
+    AetherSDR::ThemeManager::instance().applyStyleSheet(m_table, "QTableWidget { alternate-background-color: {{color.background.0}}; }"
+        "QTableWidget::item:selected { background: #2060a0; }");
+    auto* header = m_table->horizontalHeader();
+    header->setSectionsClickable(true);
+    header->setSortIndicatorShown(false);
+    header->resizeSection(2, 110);
+    connect(header, &QHeaderView::sectionClicked, this, [this, header](int section) {
+        if (!isSortableColumn(section)) return;
+        if (m_sortColumn == section)
+            m_sortOrder = (m_sortOrder == Qt::AscendingOrder)
+                ? Qt::DescendingOrder : Qt::AscendingOrder;
+        else {
+            m_sortColumn = section;
+            m_sortOrder = Qt::AscendingOrder;
+        }
+        header->setSortIndicatorShown(true);
+        header->setSortIndicator(m_sortColumn, m_sortOrder);
+        m_table->sortItems(m_sortColumn, m_sortOrder);
+    });
+
+    // One-click dropdowns for the constrained columns. Strict lists for Mode,
+    // Offset Dir and Tone Mode; editable (type-or-pick) lists for Step, Tone
+    // Value and Group, which seed common values but still accept free input.
+    using Validator = MemoryFieldDelegate::Validator;
+    auto staticList = [](const QStringList& values) {
+        return [values]() { return values; };
+    };
+    m_table->setItemDelegateForColumn(0, new MemoryFieldDelegate(
+        [this]() {
+            QStringList groups;
+            for (const auto& m : m_model->memories()) {
+                const QString g = m.group.trimmed();
+                if (!g.isEmpty() && !groups.contains(g))
+                    groups << g;
+            }
+            for (const QString& p : m_model->globalProfiles())
+                if (!p.isEmpty() && !groups.contains(p))
+                    groups << p;
+            for (const QString& p : m_model->transmitModel().profileList())
+                if (!p.isEmpty() && !groups.contains(p))
+                    groups << p;
+            groups.sort(Qt::CaseInsensitive);
+            return groups;
+        }, true, Validator::None, this));
+    m_table->setItemDelegateForColumn(4, new MemoryFieldDelegate(
+        staticList(MemoryFields::modes()), false, Validator::None, this));
+    m_table->setItemDelegateForColumn(5, new MemoryFieldDelegate(
+        staticList(MemoryFields::tuningSteps()), true, Validator::Int, this));
+    m_table->setItemDelegateForColumn(6, new MemoryFieldDelegate(
+        staticList(MemoryFields::offsetDirectionsDisplay()), false, Validator::None, this));
+    m_table->setItemDelegateForColumn(8, new MemoryFieldDelegate(
+        staticList(MemoryFields::toneModesDisplay()), false, Validator::None, this));
+    m_table->setItemDelegateForColumn(9, new MemoryFieldDelegate(
+        staticList(MemoryFields::ctcssTones()), true, Validator::Double, this));
+
+    root->addWidget(m_table);
+    root->addWidget(new QLabel(selectionHintText()));
+
+    // ── Buttons ───────────────────────────────────────────────────────────
+    auto* btnRow = new QHBoxLayout;
+    auto* importBtn = new QPushButton("Import...");
+    auto* exportBtn = new QPushButton("Export...");
+    auto* addBtn = new QPushButton("Add");
+    m_selectionLabel = new QLabel("0 selected");
+    m_selectBtn = new QPushButton("Tune");
+    m_selectAllBtn = new QPushButton("Select All");
+    m_removeBtn = new QPushButton("Remove");
+    btnRow->addWidget(addBtn);
+    btnRow->addWidget(m_selectBtn);
+    btnRow->addWidget(m_selectAllBtn);
+    btnRow->addWidget(importBtn);
+    btnRow->addWidget(exportBtn);
+    btnRow->addStretch();
+    btnRow->addWidget(m_selectionLabel);
+    btnRow->addWidget(m_removeBtn);
+    root->addLayout(btnRow);
+
+    for (QPushButton* button : {addBtn, m_selectBtn, m_selectAllBtn, importBtn, exportBtn, m_removeBtn}) {
+        button->setAutoDefault(false);
+        button->setDefault(false);
+    }
+
+    connect(importBtn, &QPushButton::clicked, this, &MemoryDialog::onImport);
+    connect(exportBtn, &QPushButton::clicked, this, &MemoryDialog::onExport);
+    connect(addBtn, &QPushButton::clicked, this, &MemoryDialog::onAdd);
+    connect(m_selectBtn, &QPushButton::clicked, this, &MemoryDialog::onSelect);
+    connect(m_selectAllBtn, &QPushButton::clicked, this, &MemoryDialog::onSelectAll);
+    connect(m_removeBtn, &QPushButton::clicked, this, &MemoryDialog::onRemove);
+    connect(m_table, &QTableWidget::cellDoubleClicked,
+            this, [this](int row, int) { activateMemoryRow(row); });
+    connect(m_table->selectionModel(), &QItemSelectionModel::selectionChanged,
+            this, &MemoryDialog::updateSelectionActions);
+    connect(m_table->selectionModel(), &QItemSelectionModel::currentRowChanged,
+            this, [this](const QModelIndex&, const QModelIndex&) {
+        updateSelectionActions();
+    });
+    new QShortcut(QKeySequence::Find, this, [this]() {
+        if (!m_searchEdit)
+            return;
+        m_searchEdit->setFocus(Qt::ShortcutFocusReason);
+        m_searchEdit->selectAll();
+    });
+    new QShortcut(QKeySequence::New, this, [this]() { onAdd(); });
+    new QShortcut(QKeySequence(Qt::Key_F2), this, [this]() { editCurrentCell(); });
+    new QShortcut(QKeySequence(QStringLiteral("Ctrl+E")), this, [this]() { editCurrentCell(); });
+    new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+A")), this, [this]() { onSelectAll(); });
+
+    // Rebuild filter combo when profile lists change
+    connect(model, &RadioModel::globalProfilesChanged,
+            this, &MemoryDialog::rebuildFilterCombo);
+    connect(&model->transmitModel(), &TransmitModel::profileListChanged,
+            this, &MemoryDialog::rebuildFilterCombo);
+
+    // Listen for live memory updates while dialog is open
+    connect(model, &RadioModel::memoryChanged,
+            this, [this](int) {
+        QTimer::singleShot(50, this, [this]() { populateTable(); });
+    });
+    connect(model, &RadioModel::memoryRemoved,
+            this, [this](int) {
+        populateTable();
+    });
+    connect(model, &RadioModel::memoriesCleared,
+            this, [this]() {
+        populateTable();
+    });
+
+    // Send edits to the radio when any cell changes
+    connect(m_table, &QTableWidget::cellChanged, this, [this](int row, int col) {
+        submitCellEdit(row, col);
+    });
+    // Double-click tunes to the selected memory.
+    // Editing is explicit via the Edit button to avoid accidental cell mutations.
+
+    // The radio doesn't support "sub memory all" or "memory list".
+    // Populate from RadioModel cache (filled from status pushes during connect).
+    // If cache is empty, memories may not have been pushed yet. As a fallback,
+    // new memories created via Add will populate the table immediately.
+    populateTable();
+}
+
+void MemoryDialog::keyPressEvent(QKeyEvent* event)
+{
+    if (event->key() == Qt::Key_Escape) {
+        if (m_searchEdit && !m_searchEdit->text().isEmpty()) {
+            m_searchEdit->clear();
+            m_searchEdit->setFocus(Qt::ShortcutFocusReason);
+        } else {
+            reject();
+        }
+        return;
+    }
+
+    QDialog::keyPressEvent(event);
+}
+
+bool MemoryDialog::eventFilter(QObject* watched, QEvent* event)
+{
+    if (event->type() == QEvent::KeyPress) {
+        auto* keyEvent = static_cast<QKeyEvent*>(event);
+        const int key = keyEvent->key();
+
+        if ((watched == m_searchEdit || watched == m_table) && key == Qt::Key_Escape) {
+            if (m_searchEdit && !m_searchEdit->text().isEmpty()) {
+                m_searchEdit->clear();
+                m_searchEdit->setFocus(Qt::ShortcutFocusReason);
+            } else {
+                reject();
+            }
+            return true;
+        }
+
+        if (watched == m_searchEdit) {
+            if (key == Qt::Key_Up || key == Qt::Key_Down) {
+                const int rowCount = m_table ? m_table->rowCount() : 0;
+                if (rowCount <= 0)
+                    return true;
+
+                const int currentRow = qMax(0, m_table->currentRow());
+                const int nextRow = (key == Qt::Key_Down)
+                    ? qMin(currentRow + 1, rowCount - 1)
+                    : qMax(currentRow - 1, 0);
+                m_table->selectRow(nextRow);
+                m_table->setCurrentCell(nextRow, 0);
+                return true;
+            }
+            if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+                int row = m_table ? m_table->currentRow() : -1;
+                if (m_table && row < 0 && m_table->rowCount() > 0) {
+                    row = 0;
+                    m_table->selectRow(row);
+                    m_table->setCurrentCell(row, 0);
+                }
+                activateMemoryRow(row);
+                return true;
+            }
+        }
+
+        if (m_table && watched == m_table && (key == Qt::Key_Return || key == Qt::Key_Enter)) {
+            // Don't intercept Enter while editing a cell — let the delegate handle it.
+            // QAbstractItemView::state() is protected, so check for an active editor
+            // via indexWidget on the current index instead.
+            QModelIndex idx = m_table->currentIndex();
+            if (selectedMemoryIndices().size() == 1
+                && !m_table->indexWidget(idx)
+                && !m_table->isPersistentEditorOpen(m_table->currentItem())) {
+                activateMemoryRow(m_table->currentRow());
+                return true;
+            }
+        }
+
+        if (m_table && watched == m_table && (key == Qt::Key_Delete || key == Qt::Key_Backspace)) {
+            if (!selectedMemoryIndices().isEmpty()) {
+                onRemove();
+                return true;
+            }
+        }
+
+        if (m_table && watched == m_table && key == Qt::Key_A
+            && (keyEvent->modifiers() & (Qt::ControlModifier | Qt::MetaModifier))) {
+            onSelectAll();
+            return true;
+        }
+    }
+
+    return QDialog::eventFilter(watched, event);
+}
+
+void MemoryDialog::showEvent(QShowEvent* event)
+{
+    PersistentDialog::showEvent(event);
+    if (m_searchEdit)
+        m_searchEdit->setFocus(Qt::OtherFocusReason);
+}
+
+void MemoryDialog::activateMemoryRow(int row)
+{
+    if (row < 0)
+        return;
+
+    auto* indexItem = m_table->item(row, 0);
+    if (!indexItem)
+        return;
+
+    const int idx = indexItem->data(Qt::UserRole).toInt();
+    if (m_model->memories().constFind(idx) == m_model->memories().constEnd())
+        return;
+
+    m_table->setCurrentCell(row, 0);
+    focusTableOnCurrentRow();
+    emit memoryActivated(idx);
+}
+
+void MemoryDialog::beginEditingMemoryName(int memoryIndex)
+{
+    if (!m_table)
+        return;
+
+    for (int row = 0; row < m_table->rowCount(); ++row) {
+        auto* indexItem = m_table->item(row, 0);
+        auto* nameItem = m_table->item(row, 3);
+        if (!indexItem || !nameItem)
+            continue;
+        if (indexItem->data(Qt::UserRole).toInt() != memoryIndex)
+            continue;
+
+        if (auto* selectionModel = m_table->selectionModel()) {
+            selectionModel->select(
+                m_table->model()->index(row, 0),
+                QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        }
+        m_table->setCurrentCell(row, 3, QItemSelectionModel::NoUpdate);
+        m_table->scrollToItem(nameItem, QAbstractItemView::PositionAtCenter);
+        m_table->setFocus(Qt::OtherFocusReason);
+        updateSelectionActions();
+        m_table->editItem(nameItem);
+        return;
+    }
+}
+
+void MemoryDialog::focusTableOnCurrentRow()
+{
+    if (!m_table)
+        return;
+
+    if (m_table->currentRow() < 0 && m_table->rowCount() > 0)
+        m_table->setCurrentCell(0, 0, QItemSelectionModel::NoUpdate);
+    m_table->setFocus(Qt::OtherFocusReason);
+}
+
+void MemoryDialog::populateTable()
+{
+    const QSignalBlocker blocker(m_table);
+    const QSet<int> previousSelection = selectedMemoryIndices();
+    const int currentMemoryIndex = (m_table->currentRow() >= 0 && m_table->item(m_table->currentRow(), 0))
+        ? m_table->item(m_table->currentRow(), 0)->data(Qt::UserRole).toInt()
+        : -1;
+    m_table->setSortingEnabled(false);
+    m_table->setRowCount(0);
+    const auto& memories = m_model->memories();
+    const QString filterProfile = m_filterCombo->currentData().toString();
+    const QString nameFilter = m_searchEdit ? m_searchEdit->text().trimmed() : QString();
+    bool hasRows = false;
+
+    for (auto it = memories.begin(); it != memories.end(); ++it) {
+        const auto& m = it.value();
+
+        // Apply profile filter: skip memories whose group doesn't match
+        if (!filterProfile.isEmpty() && m.group != filterProfile) {
+            continue;
+        }
+        if (!nameFilter.isEmpty() && !m.name.contains(nameFilter, Qt::CaseInsensitive)) {
+            continue;
+        }
+        int row = m_table->rowCount();
+        m_table->insertRow(row);
+        hasRows = true;
+
+        int col = 0;
+        m_table->setItem(row, col++, new QTableWidgetItem(m.group));
+        m_table->setItem(row, col++, new QTableWidgetItem(m.owner));
+        // Show the full MHz value so the last 3 digits (Hz) are not lost.
+        auto* freqItem = new MemoryTableItem(QString::number(m.freq, 'f', 6));
+        freqItem->setData(Qt::UserRole, m.freq);
+        m_table->setItem(row, col++, freqItem);
+        m_table->setItem(row, col++, new QTableWidgetItem(m.name));
+        m_table->setItem(row, col++, new QTableWidgetItem(m.mode));
+        m_table->setItem(row, col++, new QTableWidgetItem(
+            QString::number(m.step)));
+        m_table->setItem(row, col++, new QTableWidgetItem(
+            MemoryFields::offsetDirToDisplay(m.offsetDir)));
+        m_table->setItem(row, col++, new QTableWidgetItem(
+            QString::number(m.repeaterOffset, 'f', 1)));
+        m_table->setItem(row, col++, new QTableWidgetItem(
+            MemoryFields::toneModeToDisplay(m.toneMode)));
+        m_table->setItem(row, col++, new QTableWidgetItem(
+            QString::number(m.toneValue, 'f', 1)));
+
+        // Squelch checkbox column
+        auto* sqItem = new QTableWidgetItem();
+        sqItem->setCheckState(m.squelch ? Qt::Checked : Qt::Unchecked);
+        m_table->setItem(row, col++, sqItem);
+
+        m_table->setItem(row, col++, new QTableWidgetItem(
+            QString::number(m.squelchLevel)));
+        m_table->setItem(row, col++, new QTableWidgetItem(
+            QString::number(m.rxFilterLow)));
+        m_table->setItem(row, col++, new QTableWidgetItem(
+            QString::number(m.rxFilterHigh)));
+        m_table->setItem(row, col++, new QTableWidgetItem(
+            QString::number(m.rttyMark)));
+        m_table->setItem(row, col++, new QTableWidgetItem(
+            QString::number(m.rttyShift)));
+        m_table->setItem(row, col++, new QTableWidgetItem(
+            QString::number(m.diglOffset)));
+        m_table->setItem(row, col++, new QTableWidgetItem(
+            QString::number(m.diguOffset)));
+
+        // Store memory index in first column's data for retrieval
+        m_table->item(row, 0)->setData(Qt::UserRole, m.index);
+
+        // All columns are editable (double-click to edit).
+        // Squelch column (10) uses checkbox — keep it user-checkable.
+        for (int c = 0; c < m_table->columnCount(); ++c) {
+            auto* item = m_table->item(row, c);
+            if (item && c != 10)
+                item->setFlags(item->flags() | Qt::ItemIsEditable);
+        }
+    }
+
+    m_table->resizeColumnsToContents();
+    // resizeColumnsToContents is a couple of pixels too tight on macOS — short
+    // values like "CW" elide to a single character — and it leaves the headers
+    // cramped. Pad every column for breathing room (idempotent: the resize above
+    // recomputes from content each time, so padding never accumulates).
+    constexpr int kColumnPadding = 18;
+    for (int c = 0; c < m_table->columnCount(); ++c)
+        m_table->setColumnWidth(c, m_table->columnWidth(c) + kColumnPadding);
+
+    // Measure with the TABLE's font (the theme may scale it larger than the
+    // dialog's) so a dropdown column always fits its widest possible value plus
+    // the cell margins and the combo arrow shown while editing.
+    const QFontMetrics fm = m_table->fontMetrics();
+    auto floorWidth = [this](int col, int minPx) {
+        m_table->setColumnWidth(col, std::max(m_table->columnWidth(col), minPx));
+    };
+    auto floorForValues = [&](int col, const QStringList& values) {
+        int widest = m_table->horizontalHeaderItem(col)
+            ? fm.horizontalAdvance(m_table->horizontalHeaderItem(col)->text()) : 0;
+        for (const QString& v : values)
+            widest = std::max(widest, fm.horizontalAdvance(v));
+        floorWidth(col, widest + 34); // margins + combo arrow + slack
+    };
+    floorWidth(2, 110);                                          // Frequency
+    floorWidth(3, fm.horizontalAdvance(QString(20, QChar('M')))); // Name
+    floorForValues(4, MemoryFields::modes());                    // Mode
+    floorForValues(5, MemoryFields::tuningSteps());              // Step
+    floorForValues(6, MemoryFields::offsetDirectionsDisplay());  // Offset Dir
+    floorForValues(8, MemoryFields::toneModesDisplay());         // Tone Mode
+    floorForValues(9, MemoryFields::ctcssTones());               // Tone Value
+    if (isSortableColumn(m_sortColumn)) {
+        auto* header = m_table->horizontalHeader();
+        header->setSortIndicatorShown(true);
+        header->setSortIndicator(m_sortColumn, m_sortOrder);
+        m_table->sortItems(m_sortColumn, m_sortOrder);
+    }
+    m_table->setSortingEnabled(true);
+
+    if (hasRows) {
+        bool restoredSelection = false;
+        int currentRow = -1;
+        int firstSelectedRow = -1;
+        for (int row = 0; row < m_table->rowCount(); ++row) {
+            auto* item = m_table->item(row, 0);
+            if (!item)
+                continue;
+
+            const int memoryIndex = item->data(Qt::UserRole).toInt();
+            if (previousSelection.contains(memoryIndex)) {
+                m_table->selectionModel()->select(
+                    m_table->model()->index(row, 0),
+                    QItemSelectionModel::Select | QItemSelectionModel::Rows);
+                restoredSelection = true;
+                if (firstSelectedRow < 0)
+                    firstSelectedRow = row;
+            }
+            if (memoryIndex == currentMemoryIndex)
+                currentRow = row;
+        }
+
+        if (!restoredSelection) {
+            currentRow = currentRow >= 0 ? currentRow : 0;
+            m_table->selectRow(currentRow);
+        } else if (currentRow < 0) {
+            currentRow = firstSelectedRow;
+        }
+
+        if (currentRow >= 0)
+            m_table->setCurrentCell(currentRow, 0, QItemSelectionModel::NoUpdate);
+    }
+
+    updateSelectionActions();
+
+    if (m_pendingEditMemoryIndex >= 0 && m_pendingEditRetries > 0) {
+        const int pendingMemoryIndex = m_pendingEditMemoryIndex;
+        --m_pendingEditRetries;
+        QTimer::singleShot(0, this, [this, pendingMemoryIndex]() {
+            beginEditingMemoryName(pendingMemoryIndex);
+        });
+        if (m_pendingEditRetries == 0)
+            m_pendingEditMemoryIndex = -1;
+    }
+}
+
+bool MemoryDialog::isSortableColumn(int column) const
+{
+    return column == 2 || column == 3 || column == 4;
+}
+
+void MemoryDialog::submitCellEdit(int row, int col)
+{
+    auto* indexItem = m_table->item(row, 0);
+    auto* item = m_table->item(row, col);
+    if (!indexItem || !item)
+        return;
+
+    QString commandSuffix;
+    QMap<QString, QString> kvs;
+    if (!buildMemoryFieldUpdate(col, item, commandSuffix, kvs))
+        return;
+
+    const int memIdx = indexItem->data(Qt::UserRole).toInt();
+    if (col == 3 && memIdx == m_pendingEditMemoryIndex) {
+        m_pendingEditMemoryIndex = -1;
+        m_pendingEditRetries = 0;
+    }
+    RadioModel* const model = m_model;
+    const QPointer<MemoryDialog> dialogGuard(this);
+    model->sendCmdPublic(QString("memory set %1 %2").arg(memIdx).arg(commandSuffix),
+        [model, dialogGuard, memIdx, kvs](int code, const QString&) {
+        if (code == 0) {
+            model->handleMemoryStatus(memIdx, kvs);
+            return;
+        }
+        if (dialogGuard)
+            dialogGuard->populateTable();
+    });
+}
+
+void MemoryDialog::onAdd()
+{
+    const auto slices = m_model->slices();
+    if (slices.isEmpty())
+        return;
+
+    SliceModel* active = nullptr;
+    for (auto* candidate : slices) {
+        if (candidate && candidate->isActive()) {
+            active = candidate;
+            break;
+        }
+    }
+    if (!active)
+        active = slices.first();
+    if (!active)
+        return;
+
+    createMemoryFromSlice(m_model, active, QString(), this,
+        [this](int code, const QString&, int memoryIndex) {
+        if (code != 0 || memoryIndex < 0)
+            return;
+
+        m_pendingEditMemoryIndex = memoryIndex;
+        m_pendingEditRetries = 3;
+        populateTable();
+    });
+}
+
+void MemoryDialog::onExport()
+{
+    const QPointer<MemoryDialog> self(this);
+    const QPointer<RadioModel> modelGuard(m_model);
+    const QString filterProfile = m_filterCombo->currentData().toString();
+    const QList<MemoryCsvRecord> records =
+        currentExportRecords(m_model->memories(), filterProfile);
+
+    if (records.isEmpty()) {
+        showMemoryMessage(this, QMessageBox::Information, "Export Memories",
+                                 filterProfile.isEmpty()
+                                     ? "There are no memories to export."
+                                     : "There are no memories in the current filter to export.");
+        return;
+    }
+
+    const QString path = QFileDialog::getSaveFileName(
+        this,
+        "Export Memories",
+        defaultExportFilePath(),
+        "CSV Files (*.csv)");
+    if (!self || !modelGuard || self->m_model != modelGuard.data() || path.isEmpty()) {
+        return;
+    }
+
+    const QByteArray csv = MemoryCsvCompat::serialize(records);
+    const MemoryCsvParseResult validation = MemoryCsvCompat::parse(csv);
+    if (!validation.ok()) {
+        showMemoryMessage(this, QMessageBox::Warning, "Export Memories",
+                             QString("The generated SmartSDR CSV failed validation:\n%1")
+                                 .arg(validation.errors.join('\n')));
+        return;
+    }
+
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        showMemoryMessage(this, QMessageBox::Warning, "Export Memories",
+                             QString("Couldn't open %1 for writing.")
+                                 .arg(QDir::toNativeSeparators(path)));
+        return;
+    }
+
+    if (file.write(csv) != csv.size()) {
+        showMemoryMessage(this, QMessageBox::Warning, "Export Memories",
+                             QString("Couldn't write the SmartSDR CSV to %1.")
+                                 .arg(QDir::toNativeSeparators(path)));
+        return;
+    }
+
+    if (!file.commit()) {
+        showMemoryMessage(this, QMessageBox::Warning, "Export Memories",
+                             QString("Couldn't save %1.")
+                                 .arg(QDir::toNativeSeparators(path)));
+        return;
+    }
+
+    showMemoryMessage(this, QMessageBox::Information, "Export Memories",
+                             QString("Exported %1 memories to %2.")
+                                 .arg(records.size())
+                                 .arg(QDir::toNativeSeparators(QFileInfo(path).fileName())));
+}
+
+void MemoryDialog::onImport()
+{
+    const QPointer<MemoryDialog> self(this);
+    const QPointer<RadioModel> modelGuard(m_model);
+    const QString path = QFileDialog::getOpenFileName(
+        this,
+        "Import Memories",
+        QDir::home().filePath("Documents"),
+        "CSV Files (*.csv)");
+    if (!self || !modelGuard || self->m_model != modelGuard.data() || path.isEmpty()) {
+        return;
+    }
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        showMemoryMessage(this, QMessageBox::Warning, "Import Memories",
+                             QString("Couldn't open %1 for reading.")
+                                 .arg(QDir::toNativeSeparators(path)));
+        return;
+    }
+
+    const MemoryCsvParseResult parsed = MemoryCsvCompat::parse(file.readAll());
+
+    struct ImportState {
+        QList<MemoryCsvRecord> records;
+        QStringList issues;
+        QString fileName;
+        MemoryCsvFormat format{MemoryCsvFormat::Unknown};
+        int nextRecord{0};
+        int processedCount{0};
+        int importedCount{0};
+    };
+
+    const auto state = QSharedPointer<ImportState>::create();
+    state->records = parsed.records;
+    state->issues = parsed.errors;
+    state->fileName = QFileInfo(path).fileName();
+    state->format = parsed.format;
+
+    const QPointer<MemoryDialog> dialogGuard(this);
+    auto showSummary = [dialogGuard, state]() {
+        if (!dialogGuard) {
+            return;
+        }
+
+        dialogGuard->populateTable();
+
+        ScopedChildWidget<QMessageBox> summaryOwner(dialogGuard.data());
+        QMessageBox& summary = *summaryOwner.get();
+        summary.setWindowTitle("Import Memories");
+        summary.setIcon(state->issues.isEmpty() ? QMessageBox::Information : QMessageBox::Warning);
+        summary.setText(QString("Imported %1 %2 from %3 (%4 format).")
+                            .arg(state->importedCount)
+                            .arg(state->importedCount == 1 ? "record" : "records")
+                            .arg(state->fileName)
+                            .arg(MemoryCsvCompat::formatName(state->format)));
+        if (!state->issues.isEmpty()) {
+            summary.setInformativeText(
+                QString("%1 %2 skipped or couldn't be imported. See Details for the row names and messages.")
+                    .arg(state->issues.size())
+                    .arg(state->issues.size() == 1 ? "row was" : "rows were"));
+            summary.setDetailedText(state->issues.join('\n'));
+        }
+        summary.exec();
+        if (dialogGuard && summaryOwner)
+            dialogGuard->focusTableOnCurrentRow();
+    };
+
+    if (state->records.isEmpty()) {
+        showSummary();
+        return;
+    }
+
+    auto* progressDialog = new QProgressDialog(
+        QString("Importing 0 of %1 memories...").arg(state->records.size()),
+        QString(), 0, state->records.size(), this);
+    auto* progressBar = new QProgressBar(progressDialog);
+    progressBar->setTextVisible(false);
+    progressDialog->setBar(progressBar);
+    progressDialog->setWindowTitle("Import Memories");
+    progressDialog->setWindowModality(Qt::WindowModal);
+    progressDialog->setMinimumDuration(0);
+    progressDialog->setAutoClose(false);
+    progressDialog->setAutoReset(false);
+    progressDialog->setCancelButton(nullptr);
+    progressDialog->setWindowFlag(Qt::WindowCloseButtonHint, false);
+    progressDialog->setMinimumWidth(420);
+    progressDialog->setValue(0);
+    progressDialog->show();
+
+    RadioModel* const model = m_model;
+    const QPointer<QProgressDialog> progressGuard(progressDialog);
+    auto advanceProgress = [state, progressGuard]() {
+        ++state->processedCount;
+        if (progressGuard)
+            progressGuard->setValue(state->processedCount);
+    };
+    const auto runNext = QSharedPointer<std::function<void()>>::create();
+    *runNext = [model, dialogGuard, state, runNext, showSummary, progressGuard, advanceProgress]() {
+        if (!dialogGuard) {
+            return;
+        }
+
+        if (state->nextRecord >= state->records.size()) {
+            if (progressGuard) {
+                progressGuard->setValue(progressGuard->maximum());
+                progressGuard->close();
+            }
+            showSummary();
+            return;
+        }
+
+        const MemoryCsvRecord record = state->records.at(state->nextRecord++);
+        const QString rowLabel = describeImportedMemory(record.memory);
+        const MemoryUpdateData update = buildMemoryUpdateData(record.memory);
+        if (progressGuard) {
+            const int currentRecord = state->processedCount + 1;
+            const int percent = state->records.isEmpty()
+                ? 0
+                : qRound((double(currentRecord) * 100.0) / double(state->records.size()));
+            const QString percentText = QString::number(percent) + QLatin1Char('%');
+            progressGuard->setLabelText(
+                QString("Importing %1 of %2 memories (%3)...\n\n%4")
+                    .arg(currentRecord)
+                    .arg(state->records.size())
+                    .arg(percentText)
+                    .arg(rowLabel));
+        }
+
+        model->sendCmdPublic("memory create",
+            [model, dialogGuard, state, runNext, rowLabel, update, advanceProgress](int code, const QString& body) {
+            if (!dialogGuard) {
+                return;
+            }
+
+            if (code != 0) {
+                state->issues << formatImportIssue(
+                    rowLabel,
+                    "couldn't create a new memory on the radio",
+                    body);
+                advanceProgress();
+                (*runNext)();
+                return;
+            }
+
+            bool ok = false;
+            const int idx = body.trimmed().toInt(&ok);
+            if (!ok) {
+                state->issues << formatImportIssue(
+                    rowLabel,
+                    "the radio returned an unrecognized memory id",
+                    body);
+                advanceProgress();
+                (*runNext)();
+                return;
+            }
+
+            model->sendCmdPublic(
+                QString("memory set %1 %2").arg(idx).arg(update.commandSuffix),
+                [model, dialogGuard, state, runNext, rowLabel, update, idx, advanceProgress](int setCode, const QString& setBody) {
+                if (!dialogGuard) {
+                    return;
+                }
+
+                if (setCode == 0) {
+                    model->handleMemoryStatus(idx, update.kvs);
+                    ++state->importedCount;
+                    advanceProgress();
+                    (*runNext)();
+                    return;
+                }
+
+                state->issues << formatImportIssue(
+                    rowLabel,
+                    "the radio rejected one or more imported fields",
+                    setBody);
+
+                model->sendCmdPublic(QString("memory remove %1").arg(idx),
+                    [model, dialogGuard, state, runNext, rowLabel, idx, advanceProgress](int removeCode, const QString& removeBody) {
+                    if (!dialogGuard) {
+                        return;
+                    }
+
+                    if (removeCode == 0) {
+                        QMap<QString, QString> kvs;
+                        kvs["removed"] = QString{};
+                        model->handleMemoryStatus(idx, kvs);
+                    } else {
+                        state->issues << formatImportIssue(
+                            rowLabel,
+                            "the partially created memory couldn't be cleaned up automatically",
+                            removeBody);
+                    }
+
+                    advanceProgress();
+                    (*runNext)();
+                });
+            });
+        });
+    };
+
+    (*runNext)();
+}
+
+void MemoryDialog::onSelect()
+{
+    if (selectedMemoryIndices().size() != 1)
+        return;
+
+    activateMemoryRow(m_table->currentRow());
+}
+
+void MemoryDialog::editCurrentCell()
+{
+    if (!m_table)
+        return;
+
+    const QModelIndex current = m_table->currentIndex();
+    if (!current.isValid()) {
+        if (m_table->rowCount() <= 0)
+            return;
+        m_table->setCurrentCell(0, 0);
+    }
+    if (auto* item = m_table->currentItem())
+        m_table->editItem(item);
+}
+
+void MemoryDialog::onSelectAll()
+{
+    if (!m_table || m_table->rowCount() <= 0)
+        return;
+
+    m_table->selectAll();
+    if (m_table->currentRow() < 0)
+        m_table->setCurrentCell(0, 0, QItemSelectionModel::NoUpdate);
+    focusTableOnCurrentRow();
+    updateSelectionActions();
+}
+
+void MemoryDialog::onRemove()
+{
+    const QSet<int> selectedIndices = selectedMemoryIndices();
+    if (selectedIndices.isEmpty())
+        return;
+
+    QList<int> indices = selectedIndices.values();
+    std::sort(indices.begin(), indices.end());
+
+    QStringList memoryDescriptions;
+    memoryDescriptions.reserve(indices.size());
+    for (int idx : indices) {
+        const auto it = m_model->memories().constFind(idx);
+        memoryDescriptions << (it != m_model->memories().constEnd()
+            ? describeMemory(it.value())
+            : QString("Memory %1").arg(idx));
+    }
+
+    const QPointer<MemoryDialog> dialogGuard(this);
+    const QPointer<RadioModel> modelGuard(m_model);
+    ScopedChildWidget<QMessageBox> confirmOwner(this);
+    QMessageBox& confirm = *confirmOwner.get();
+    confirm.setIcon(QMessageBox::Warning);
+    confirm.setWindowTitle(indices.size() == 1 ? "Delete Memory" : "Delete Memories");
+    confirm.setText(indices.size() == 1
+        ? QString("Delete %1?").arg(memoryDescriptions.value(0, "the selected memory"))
+        : QString("Delete %1 selected memories?").arg(indices.size()));
+    confirm.setInformativeText("This can't be undone.");
+    if (memoryDescriptions.size() > 1)
+        confirm.setDetailedText(memoryDescriptions.join('\n'));
+    confirm.setStandardButtons(QMessageBox::Yes | QMessageBox::Cancel);
+    confirm.setDefaultButton(QMessageBox::Cancel);
+    const int result = confirm.exec();
+    if (!dialogGuard || !modelGuard || dialogGuard->m_model != modelGuard.data() || !confirmOwner) {
+        return;
+    }
+    if (result != QMessageBox::Yes) {
+        dialogGuard->focusTableOnCurrentRow();
+        return;
+    }
+
+    RadioModel* const model = modelGuard.data();
+    struct RemovalState {
+        QList<int> indices;
+        QStringList descriptions;
+        int nextIndex{0};
+        int processedCount{0};
+        int failed{0};
+        QStringList failedDescriptions;
+    };
+    const auto state = QSharedPointer<RemovalState>::create();
+    state->indices = indices;
+    state->descriptions = memoryDescriptions;
+
+    auto* progressDialog = new QProgressDialog(
+        QString("Deleting 0 of %1 memories...").arg(indices.size()),
+        QString(), 0, indices.size(), this);
+    auto* progressBar = new QProgressBar(progressDialog);
+    progressBar->setTextVisible(false);
+    progressDialog->setBar(progressBar);
+    progressDialog->setWindowTitle(indices.size() == 1 ? "Delete Memory" : "Delete Memories");
+    progressDialog->setWindowModality(Qt::WindowModal);
+    progressDialog->setMinimumDuration(0);
+    progressDialog->setAutoClose(false);
+    progressDialog->setAutoReset(false);
+    progressDialog->setCancelButton(nullptr);
+    progressDialog->setWindowFlag(Qt::WindowCloseButtonHint, false);
+    progressDialog->setMinimumWidth(420);
+    progressDialog->setValue(0);
+    progressDialog->show();
+
+    const QPointer<QProgressDialog> progressGuard(progressDialog);
+    auto advanceProgress = [state, progressGuard]() {
+        ++state->processedCount;
+        if (progressGuard)
+            progressGuard->setValue(state->processedCount);
+    };
+
+    const auto runNext = QSharedPointer<std::function<void()>>::create();
+    *runNext = [model, dialogGuard, state, runNext, progressGuard, advanceProgress]() {
+        if (!dialogGuard) {
+            return;
+        }
+
+        if (state->nextIndex >= state->indices.size()) {
+            if (progressGuard) {
+                progressGuard->setValue(progressGuard->maximum());
+                progressGuard->close();
+            }
+            dialogGuard->populateTable();
+            if (state->failed > 0) {
+                ScopedChildWidget<QMessageBox> failureOwner(dialogGuard.data());
+                QMessageBox& failure = *failureOwner.get();
+                failure.setIcon(QMessageBox::Warning);
+                failure.setWindowTitle(state->failed == 1 ? "Delete Memory" : "Delete Memories");
+                failure.setText(state->failed == 1
+                    ? QString("Couldn't delete %1.").arg(state->failedDescriptions.value(0))
+                    : QString("Couldn't delete %1 memories.").arg(state->failed));
+                if (state->failedDescriptions.size() > 1)
+                    failure.setDetailedText(state->failedDescriptions.join('\n'));
+                failure.exec();
+                if (!dialogGuard || !failureOwner) {
+                    return;
+                }
+            }
+            dialogGuard->focusTableOnCurrentRow();
+            return;
+        }
+
+        const int idx = state->indices.at(state->nextIndex);
+        const QString description = state->descriptions.value(
+            state->nextIndex, QString("Memory %1").arg(idx));
+        ++state->nextIndex;
+
+        if (progressGuard) {
+            const int currentRecord = state->processedCount + 1;
+            const int percent = state->indices.isEmpty()
+                ? 0
+                : qRound((double(currentRecord) * 100.0) / double(state->indices.size()));
+            const QString percentText = QString::number(percent) + QLatin1Char('%');
+            progressGuard->setLabelText(
+                QString("Deleting %1 of %2 memories (%3)...\n\n%4")
+                    .arg(currentRecord)
+                    .arg(state->indices.size())
+                    .arg(percentText)
+                    .arg(description));
+        }
+
+        model->sendCmdPublic(QString("memory remove %1").arg(idx),
+            [model, dialogGuard, idx, description, state, runNext, advanceProgress](int code, const QString&) {
+            if (code == 0) {
+                QMap<QString, QString> kvs;
+                kvs["removed"] = QString{};
+                model->handleMemoryStatus(idx, kvs);
+            } else {
+                ++state->failed;
+                state->failedDescriptions << description;
+            }
+            advanceProgress();
+            if (dialogGuard)
+                (*runNext)();
+        });
+    };
+
+    (*runNext)();
+}
+
+void MemoryDialog::rebuildFilterCombo()
+{
+    const QSignalBlocker blocker(m_filterCombo);
+    const QString previous = m_filterCombo->currentData().toString();
+    m_filterCombo->clear();
+
+    // "All" shows every memory regardless of group
+    m_filterCombo->addItem("All Memories", QString());
+
+    // Collect unique profile names from global and transmit profiles
+    QStringList profileNames;
+    for (const QString& p : m_model->globalProfiles()) {
+        if (!profileNames.contains(p)) {
+            profileNames.append(p);
+        }
+    }
+    for (const QString& p : m_model->transmitModel().profileList()) {
+        if (!profileNames.contains(p)) {
+            profileNames.append(p);
+        }
+    }
+    profileNames.sort(Qt::CaseInsensitive);
+
+    for (const QString& name : profileNames) {
+        m_filterCombo->addItem(name, name);
+    }
+
+    // Restore previous selection if still present
+    int idx = m_filterCombo->findData(previous);
+    if (idx >= 0) {
+        m_filterCombo->setCurrentIndex(idx);
+    }
+}
+
+QSet<int> MemoryDialog::selectedMemoryIndices() const
+{
+    QSet<int> indices;
+    if (!m_table || !m_table->selectionModel())
+        return indices;
+
+    const QModelIndexList rows = m_table->selectionModel()->selectedRows(0);
+    for (const QModelIndex& row : rows)
+        indices.insert(row.data(Qt::UserRole).toInt());
+    return indices;
+}
+
+void MemoryDialog::updateSelectionActions()
+{
+    const int selectedCount = selectedMemoryIndices().size();
+    const int visibleCount = m_table ? m_table->rowCount() : 0;
+    if (m_selectionLabel) {
+        m_selectionLabel->setText(QString("%1 of %2 selected").arg(selectedCount).arg(visibleCount));
+    }
+    if (m_selectBtn) {
+        m_selectBtn->setEnabled(selectedCount == 1);
+        m_selectBtn->setToolTip(selectedCount == 1
+            ? QString()
+            : "Tune is available when exactly one memory is highlighted.");
+    }
+    if (m_selectAllBtn) {
+        m_selectAllBtn->setEnabled(visibleCount > 0 && selectedCount < visibleCount);
+        m_selectAllBtn->setToolTip(visibleCount > 0
+            ? "Select every memory in the current search/filter result."
+            : QString());
+    }
+    if (m_removeBtn) {
+        m_removeBtn->setEnabled(selectedCount > 0);
+        m_removeBtn->setText(selectedCount > 1 ? "Remove Selected" : "Remove");
+    }
+}
+
+} // namespace AetherSDR

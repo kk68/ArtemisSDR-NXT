@@ -1,0 +1,35 @@
+name: Feature Request
+description: Suggest a new feature or improvement
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Thanks for your idea
+
+        Describe what you'd like ArtemisSDR-NXT to do and why it would help on
+        the air. Screenshots of how another program does it are welcome.
+        Please check existing issues first.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What would you like?
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: Why would it help?
+      description: The problem it solves, or the operating situation it's for.
+    validations:
+      required: false
+
+  - type: input
+    id: radio
+    attributes:
+      label: Which radio(s) is this for?
+      placeholder: "SunSDR2 DX / ANAN / all"
+    validations:
+      required: false

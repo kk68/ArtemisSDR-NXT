@@ -1,0 +1,188 @@
+#include "PgxlConnection.h"
+#include "LogManager.h"
+
+namespace AetherSDR {
+
+PgxlConnection::PgxlConnection(QObject* parent)
+    : QObject(parent)
+{
+    connect(&m_socket, &QTcpSocket::connected, this, &PgxlConnection::onConnected);
+    connect(&m_socket, &QTcpSocket::disconnected, this, &PgxlConnection::onDisconnected);
+    connect(&m_socket, &QTcpSocket::readyRead, this, &PgxlConnection::onReadyRead);
+    connect(&m_socket, &QTcpSocket::errorOccurred, this, &PgxlConnection::onError);
+
+    m_pollTimer.setInterval(200);  // 5 Hz for responsive metering
+    connect(&m_pollTimer, &QTimer::timeout, this, &PgxlConnection::pollStatus);
+
+    // Retries every 5s indefinitely until the device returns or the user disconnects.
+    // This is intentional for a LAN peripheral that may be power-cycling.
+    m_reconnectTimer.setSingleShot(true);
+    m_reconnectTimer.setInterval(5000);
+    connect(&m_reconnectTimer, &QTimer::timeout, this, [this]() {
+        if (!m_connected && !m_lastHost.isEmpty()) {
+            connectToPgxl(m_lastHost, m_lastPort);
+        }
+    });
+}
+
+void PgxlConnection::connectToPgxl(const QString& host, quint16 port)
+{
+    m_lastHost = host;
+    m_lastPort = port;
+    m_deliberateDisconnect = false;
+    m_reconnectTimer.stop();
+    if (m_connected) {
+        m_deliberateDisconnect = true;
+        m_pollTimer.stop();
+        m_connected = false;
+        m_socket.abort();  // synchronous — onDisconnected will not fire
+        m_deliberateDisconnect = false;
+    }
+    m_seq = 0;
+    m_gotVersion = false;
+    m_version.clear();
+    m_readBuf.clear();
+    qCDebug(lcTuner) << "PgxlConnection: connecting to" << host << ":" << port;
+    m_socket.connectToHost(host, port);
+}
+
+void PgxlConnection::disconnect()
+{
+    m_deliberateDisconnect = true;
+    m_reconnectTimer.stop();
+    m_pollTimer.stop();
+    m_connected = false;
+    m_socket.disconnectFromHost();
+}
+
+void PgxlConnection::onConnected()
+{
+    qCDebug(lcTuner) << "PgxlConnection: TCP connected, waiting for version line";
+}
+
+void PgxlConnection::onDisconnected()
+{
+    qCDebug(lcTuner) << "PgxlConnection: disconnected";
+    m_pollTimer.stop();
+    m_connected = false;
+    emit disconnected();
+    if (!m_deliberateDisconnect && m_autoReconnect && !m_lastHost.isEmpty()) {
+        m_reconnectTimer.start();
+    }
+    m_deliberateDisconnect = false;
+}
+
+void PgxlConnection::onError(QAbstractSocket::SocketError error)
+{
+    qCWarning(lcTuner) << "PgxlConnection: socket error" << error
+                        << m_socket.errorString();
+    // A failed reconnect attempt arrives here (not via onDisconnected) because
+    // the socket never reached ConnectedState. Re-arm so we keep retrying until
+    // the device returns or the user disconnects. isActive() prevents double-arm
+    // when a live drop emits both errorOccurred and disconnected.
+    if (!m_deliberateDisconnect && m_autoReconnect && !m_connected
+            && !m_lastHost.isEmpty() && !m_reconnectTimer.isActive()) {
+        m_reconnectTimer.start();
+    }
+}
+
+void PgxlConnection::onReadyRead()
+{
+    m_readBuf.append(m_socket.readAll());
+
+    while (true) {
+        int idx = m_readBuf.indexOf('\n');
+        if (idx < 0) break;
+
+        QString line = QString::fromUtf8(m_readBuf.left(idx)).trimmed();
+        m_readBuf.remove(0, idx + 1);
+
+        if (!line.isEmpty())
+            processLine(line);
+    }
+}
+
+void PgxlConnection::processLine(const QString& line)
+{
+    // Version line: V3.8.9
+    if (!m_gotVersion && line.startsWith('V')) {
+        m_version = line.mid(1);
+        m_gotVersion = true;
+        qCInfo(lcTuner) << "PgxlConnection: PGXL version" << m_version;
+
+        sendCommand("info");
+        sendCommand("status");
+
+        m_connected = true;
+        m_pollTimer.start();
+        emit connected();
+        return;
+    }
+
+    // Response: R<seq>|<code>|<body>
+    if (line.startsWith('R')) {
+        int pipe1 = line.indexOf('|');
+        int pipe2 = (pipe1 >= 0) ? line.indexOf('|', pipe1 + 1) : -1;
+        if (pipe2 >= 0) {
+            QString body = line.mid(pipe2 + 1).trimmed();
+            if (!body.isEmpty()) {
+                QMap<QString, QString> kvs;
+                const auto parts = body.split(' ', Qt::SkipEmptyParts);
+                for (const auto& part : parts) {
+                    int eq = part.indexOf('=');
+                    if (eq > 0)
+                        kvs.insert(part.left(eq), part.mid(eq + 1));
+                }
+                if (!kvs.isEmpty())
+                    emit statusUpdated(kvs);
+            }
+        }
+        return;
+    }
+
+    // Status push: S0|... (PGXL may push unsolicited status)
+    if (line.startsWith('S')) {
+        int pipe = line.indexOf('|');
+        if (pipe < 0) return;
+
+        QString rest = line.mid(pipe + 1);
+        int firstEq = rest.indexOf('=');
+        if (firstEq < 0) return;
+        // PGXL S-push format varies by firmware:
+        //   "S0|TRANSMIT_A id=39 vac=241 ..."  — prefix word before first key
+        //   "S0|id=39 vac=241 ..."              — KV pairs start immediately
+        // When there is no space before the first '=' the body is all KV pairs;
+        // fall through to parse it directly instead of returning early.
+        int lastSpaceBeforeEq = rest.lastIndexOf(' ', firstEq);
+        QString kvString = (lastSpaceBeforeEq >= 0)
+                               ? rest.mid(lastSpaceBeforeEq + 1)
+                               : rest;
+        QMap<QString, QString> kvs;
+        const auto parts = kvString.split(' ', Qt::SkipEmptyParts);
+        for (const auto& part : parts) {
+            int eq = part.indexOf('=');
+            if (eq > 0)
+                kvs.insert(part.left(eq), part.mid(eq + 1));
+        }
+        if (!kvs.isEmpty())
+            emit statusUpdated(kvs);
+        return;
+    }
+}
+
+quint32 PgxlConnection::sendCommand(const QString& cmd)
+{
+    quint32 seq = ++m_seq;
+    QString line = QString("C%1|%2\n").arg(seq).arg(cmd);
+    m_socket.write(line.toUtf8());
+    qCDebug(lcTuner) << "PgxlConnection: sent" << line.trimmed();
+    return seq;
+}
+
+void PgxlConnection::pollStatus()
+{
+    if (m_connected)
+        sendCommand("status");
+}
+
+} // namespace AetherSDR

@@ -1,0 +1,742 @@
+ArtemisSDR-NXT Third-Party Software Licenses
+========================================
+
+ArtemisSDR-NXT incorporates or links against the following third-party software.
+Each component retains its original license. Full license texts are included
+in the corresponding third_party/ subdirectories where the source is bundled,
+and every text the shipped binaries require is collected in the licenses/
+folder (installed to {app}\licenses by the Windows installer). Where the
+Corresponding Source is: licenses/SOURCE-OFFER.md.
+
+
+Protocol References
+-------------------
+ArtemisSDR-NXT implements the SmartSDR protocol to communicate with FlexRadio
+transceivers. The protocol behavior was determined by consulting the FlexLib
+API source code, which is Copyright FlexRadio Systems and All Rights Reserved.
+No FlexLib code is incorporated into ArtemisSDR-NXT — the protocol implementation
+is entirely original. SmartSDR is a trademark of FlexRadio Systems.
+
+  FlexLib:   Copyright (c) 2012-2025 FlexRadio Systems
+  Reference: https://www.flexradio.com/
+
+The KiwiSDR receive integration includes source-attributed protocol facts
+derived from the public KiwiSDR server source. No KiwiSDR code is incorporated,
+vendored, translated, or linked into ArtemisSDR-NXT; the referenced source is
+consulted only to verify wire-protocol facts, which are then expressed in
+original ArtemisSDR-NXT code. The consulted facts are:
+  - server MSG keys and numeric badp denial codes (error handling); and
+  - the accepted `SET squelch=<offset> param=<float>` and
+    `SET agc=… thresh=… decay=… manGain=…` command shapes, plus their numeric
+    ranges, for KiwiSDR replacement-receiver squelch/AGC control; and
+  - waterfall wire/display facts including W/F row framing, `wf_cal`,
+    `maxdb`/`mindb` messages, `SET maxdb=... mindb=...`, default waterfall
+    min/max dB values, zoom-related floor correction, and the supported
+    square-root weak-signal color-index option.
+See docs/kiwisdr-cleanroom-design.md for the per-file, per-fact provenance.
+
+  KiwiSDR source: Copyright (c) 2014-2026 John Seamons and contributors
+  License:        LGPL-2.0-or-later for the consulted rx/* server files;
+                  GPL-3.0-or-later for the consulted OpenWebRX browser file
+                  used only as a behavioral reference
+  Source:         https://github.com/jks-prv/Beagle_SDR_GPS
+                  https://github.com/jks-prv/KiwiSDR
+  References:     commits efb38e2b25137029cb37a96a94e03366f8d2871e
+                  and e48e74bce3e323e47fe2de3228ae7d43604238b0
+
+The AGC/squelch numeric ranges (threshold -160..0 dB, manual gain 0..100 dB,
+decay 20..5000 ms, and NBFM squelch behavior) were verified against the CuteSDR
+DSP component bundled in that repository, which is separately licensed. Only the
+documented numeric ranges/behavior were used; no CuteSDR code is incorporated.
+
+  CuteSDR source: Copyright (c) Moe Wheatley (AE4JY), per consulted file headers
+  License:        BSD-2-Clause (Simplified BSD)
+  Source:         https://github.com/jks-prv/Beagle_SDR_GPS  (rx/CuteSDR/)
+
+The Hermes-Lite 2 radio backend implements HPSDR Protocol 1 ("Metis") — UDP
+discovery, the EP2/EP6 IQ frame layout, and the Command & Control register map
+(sample-rate/receiver config, RX NCO frequency, and the AD9866 LNA gain
+register). These wire-protocol
+facts were consulted clean-room and are expressed in original ArtemisSDR-NXT code
+(tools/hl2/ and, subsequently, the in-tree Hl2Backend). No openHPSDR,
+Hermes-Lite 2, or pihpsdr code is incorporated, vendored, translated, or linked
+into ArtemisSDR-NXT; the referenced sources are consulted only to verify protocol
+facts. The consulted facts are:
+  - the Metis discovery handshake and EP2/EP6 1032-byte frame framing;
+  - the C0 register-address encoding ((addr<<1)|MOX) and the config/RX-freq/
+    gain register semantics;
+  - the minimal round-robin C&C init a receiver requires (config, RX1 frequency,
+    LNA gain), verified against the pihpsdr reference client's C&C construction;
+  - the AD9866 LNA gain encoding, where C4 bit 6 selects the direct-value
+    mapping rather than the legacy inverted one (read from the gateware RTL,
+    whose own reset default sets that bit);
+  - the run/stop command byte's bit-7 "watchdog_disable" semantics (0 enables
+    the gateware watchdog, which halts the radio's stream when the client stops
+    sending EP2 — the mechanism that prevents a radio left streaming at a dead
+    endpoint), read from the Hermes-Lite 2 gateware RTL;
+  - the requirement to send Command & Control frames BEFORE the Metis start
+    command so the DDC latches sample rate, NCO and receiver count — a stream
+    started before any C&C has landed emits ADC-idle samples with Q pinned to
+    zero; and
+  - that the EP2 cadence follows the frame geometry (one EP2 frame per 126
+    samples, i.e. 2625 us at 48 kHz) rather than the EP6 arrival rate, so the
+    C&C stream cannot be starved by a stalled receive path.
+
+  openHPSDR Protocol 1 (Programmer's guide) — HPSDR project, hosted by TAPR
+  License:  GPL-2.0-or-later (consulted as a protocol specification only)
+  Source:   https://github.com/TAPR/OpenHPSDR-Protocol1-Programmers
+
+  Hermes-Lite 2:  Copyright (c) Steve Haynal (KF7O) and Hermes-Lite 2 contributors
+  Note:           The upstream repository states no license. Consulted as a
+                  hardware-behaviour reference only (register/bit semantics read
+                  from the gateware RTL); no gateware code is incorporated.
+  Reference:      https://github.com/softerhardware/Hermes-Lite2
+                  (wiki + gateware; rtl/dsopenhpsdr1.v for the RUNSTOP /
+                  watchdog_disable bit semantics)
+
+  Thetis:    Copyright (c) Doug Wigley (W5WC), Richard Samphire (MW0LGE), and
+             Thetis contributors
+  License:   LGPL-2.1-or-later / GPL-2.0-or-later per file (consulted as a
+             behavioral reference only)
+  Source:    https://github.com/ramdor/Thetis
+             (Project Files/Source/ChannelMaster/networkproto1.c — the start
+             priming sequence and EP2 pacing behaviour)
+
+  pihpsdr:   Copyright (c) Christoph van Wüllen (DL1YCF) and contributors
+  License:   GPL-3.0-or-later (consulted as a behavioral reference only)
+  Source:    https://github.com/dl1ycf/pihpsdr  (src/old_protocol.c)
+
+The ACOM S-series amplifier peripheral (shipped; see
+docs/architecture/acom-600s-amplifier-design.md) implements ACOM's RS-232
+serial protocol — the binary frame layout (start byte, address, length,
+checksum), the unified telemetry message (address 0x2F), the error-code
+bitfields (address 0x21), the system-config query (address 0x11), and the
+mode-change/clear-faults command envelope (address 0x81). These wire-protocol
+facts were consulted clean-room from the manufacturer's own published
+specification and are expressed in original ArtemisSDR-NXT code; no code from
+either source below is incorporated, vendored, translated, or linked into
+ArtemisSDR-NXT.
+
+  ACOM 600S Serial Port Communication Protocol, v1.1 (2014-12-04) — eng.
+  Nikolay Nenov, the primary protocol authority (Principle I).
+  Publisher: ACOM (manufacturer public documentation)
+  Reference: no stable public URL — distributed directly by ACOM (Bulgaria)
+             as a maintainer-supplied PDF, not a web download, so no
+             URL/access-date/hash triple is recorded here; contrast
+             third_party/crdv/CLEANROOM_PROVENANCE.md's stricter format,
+             used where a public, hashable download exists
+
+  ACOM-Controller (Björn Ekelund, SM7IUN) — consulted only as a secondary,
+  practical cross-check (e.g. that the checksum sign convention and 72-byte
+  framing match a working real-world implementation; that the mandatory-per-spec
+  0x86 acknowledgement is safely omittable on a direct RS-232 link in practice).
+  License:  MIT
+  Source:   https://github.com/bjornekelund/ACOM-Controller
+
+  ACOM product pages (acom-bg.com) — consulted for the per-model nominal/max
+  rated-power figures used to derive the auto-ranging table in
+  AcomProtocol.cpp's modelTable() (500S/600S/700S/1200S/1400S/2020S); no code
+  or text incorporated, figures only.
+  Publisher: ACOM (manufacturer public documentation)
+
+The SPE Expert amplifier peripheral (see
+docs/architecture/spe-expert-amplifier-design.md) implements SPE's USB/RS-232
+serial protocol — the command/data packet framing (sync run, count,
+checksum), the front-panel keystroke command set, and the 67-character CSV
+Status string with its field tables. These wire-protocol facts were consulted
+clean-room from the manufacturer's own published specification and are
+expressed in original ArtemisSDR-NXT code; no third-party code is incorporated,
+vendored, translated, or linked.
+
+  Application Programmer's Guide — Expert 1.3K-FA / 1.5K-FA / 2K-FA, Rev 1.1
+  (2015-10-15), the primary protocol authority (Principle I).
+  Publisher: SPE s.r.l. (manufacturer public documentation,
+             linear-amplifier.com)
+  Reference: distributed by SPE as a contributor-supplied PDF; no stable
+             public URL, so no URL/access-date/hash triple is recorded here
+             (same treatment as the ACOM spec above)
+
+  The contributing author's own prior control application for the 1.5K-FA
+  (Python, unpublished) served as the real-hardware cross-check: it
+  established that commands need a trailing CR LF in practice, its ~300 ms
+  status poll cadence (this implementation polls faster, at 100 ms), and
+  the 1450/1500/1600 W gauge thresholds carried
+  into SpeProtocol.cpp's modelTable(). Author's own work, contributed under
+  this project's license; no third-party rights involved.
+
+
+1. WDSP 2.10 — engine-side SDR DSP
+----------------------------------
+Bundled as an isolated static library at third_party/wdsp/ from the exact
+TAPR/OpenHPSDR-wdsp revision below. ArtemisSDR-NXT uses the complete WDSP channel
+API behind src/core/dsp/WdspChannel for raw-IQ radio backends. Two local
+teardown fixes, two use-after-free fixes and one added entry point are
+documented in third_party/wdsp/AETHERSDR-PATCHES.md.
+
+The SpectralNR module (src/core/SpectralNR.h, SpectralNR.cpp) additionally
+derives its OSMS, MMSE, and NSTAT noise estimators and Gaussian/Gamma gain
+processing from the same library's emnr.c; the exact 241 x 241 GG and GGS
+lookup-table values in src/core/Nr2GammaTables.inc are embedded from WDSP's
+Source/calculus binary.
+
+  Copyright (C) 2011-2026 Warren Pratt, NR0V, and named contributors
+  License: GPL-2.0-or-later
+  Source:  https://github.com/TAPR/OpenHPSDR-wdsp
+  Pinned commit: b02d5bac675dd2f33ec2bab2b339f79a597c47dd
+  Calculus source:
+    https://raw.githubusercontent.com/TAPR/OpenHPSDR-wdsp/b02d5bac675dd2f33ec2bab2b339f79a597c47dd/wdsp%202.10/Source/calculus
+  Calculus SHA-256:
+    de43a4b9c7db4445997e6452852980d58d2558d635ab3c63e6423a347ba326c3
+
+
+2. RNNoise — Neural Network Noise Suppression (RN2)
+----------------------------------------------------
+Bundled at third_party/rnnoise/
+
+  Copyright (c) 2007-2017, 2024 Jean-Marc Valin
+  Copyright (c) 2023 Amazon
+  Copyright (c) 2017, Mozilla
+  Copyright (c) 2005-2017, Xiph.Org Foundation
+  Copyright (c) 2003-2004, Mark Borgerding
+  License: BSD-3-Clause
+  Source:  https://github.com/xiph/rnnoise
+
+
+3. libspecbleach — Spectral Noise Reduction (NR4)
+-------------------------------------------------
+Bundled at third_party/libspecbleach/
+
+  Copyright (C) 2022 Luciano Dato <lucianodato@gmail.com>
+  License: LGPL-2.1-or-later
+  Source:  https://github.com/lucianodato/libspecbleach
+
+
+4. r8brain-free-src — Sample Rate Converter
+--------------------------------------------
+Bundled at third_party/r8brain/
+
+  Copyright (c) 2013-2025 Aleksey Vaneev
+  License: MIT
+  Source:  https://github.com/avaneev/r8brain-free-src
+
+
+5. RtMidi — MIDI I/O
+---------------------
+Bundled at third_party/rtmidi/
+
+  Copyright (c) 2003-2023 Gary P. Scavone
+  License: MIT (with non-binding request to share modifications)
+  Source:  https://github.com/thestk/rtmidi
+
+
+6. ggmorse — Morse Code Decoder
+--------------------------------
+Bundled at third_party/ggmorse/
+
+  Copyright (c) 2021 Georgi Gerganov
+  License: MIT
+  Source:  https://github.com/ggerganov/ggmorse
+
+
+7. Eclipse Mosquitto — MQTT Client Library
+-------------------------------------------
+Bundled at third_party/mosquitto/
+
+  Copyright (c) 2010-2021 Roger Light <roger@atchoo.org>
+  License: EPL-2.0 OR BSD-3-Clause (dual-licensed)
+  Source:  https://github.com/eclipse/mosquitto
+
+
+8. RADAE — Radio Autoencoder
+-----------------------------
+Bundled at third_party/radae/
+
+  Copyright (c) 2026 Peter B Marks
+  License: BSD-2-Clause
+  Source:  https://github.com/drowe67/radae
+
+
+9. opus-rade — Opus Codec (RADE variant)
+-----------------------------------------
+Bundled at third_party/opus-rade/
+
+  Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic,
+                      Jean-Marc Valin, Timothy B. Terriberry,
+                      CSIRO, Gregory Maxwell, Mark Borgerding,
+                      Erik de Castro Lopo, Mozilla, Amazon
+  License: BSD-3-Clause
+  Source:  https://github.com/nicoboss/opus-rade
+
+
+10. DeepFilterNet — Deep Noise Suppression
+-------------------------------------------
+Bundled at third_party/deepfilter/
+
+  Copyright (c) DeepFilterNet Contributors
+  License: Apache-2.0 OR MIT (dual-licensed)
+  Source:  https://github.com/Rikorose/DeepFilterNet
+
+
+11. ONNX Runtime — Neural Network Inference Engine (optional)
+--------------------------------------------------------------
+Pre-built binaries staged at third_party/onnxruntime/ (all platforms) by
+scripts/setup/setup-onnxruntime.sh (Linux/macOS) or setup-onnxruntime.ps1
+(Windows); version 1.27.0. Loaded at runtime for the S-History CNN signal
+classifier and the Copy Assist ASR ONNX features (Silero VAD, speaker labeling).
+When sherpa-onnx is also present the app shares its bundled ONNX Runtime instead
+(same version). Optional — absent unless the setup script has been run.
+
+  Copyright (c) Microsoft Corporation. All rights reserved.
+  License: MIT
+  Source:  https://github.com/microsoft/onnxruntime
+
+  Note: the tools/train_classifier.py training script requires PyTorch
+  (BSD-3-Clause, https://pytorch.org/) as a separate installation.
+  PyTorch is a build tool only — it is not linked into or distributed
+  with ArtemisSDR-NXT.  The trained .onnx model file produced by the script
+  is entirely the user's own work.
+
+
+12. FFTW3 — Fast Fourier Transform Library
+--------------------------------------------
+Pre-built binaries at third_party/fftw3/ (Windows only; Linux uses system pkg)
+
+  Copyright (c) 2003, 2007-2014 Matteo Frigo
+  Copyright (c) 2003, 2007-2014 Massachusetts Institute of Technology
+  License: GPL-2.0-or-later
+  Source:  https://www.fftw.org/
+
+
+13. TCI Protocol Specification — Transceiver Control Interface
+---------------------------------------------------------------
+The TCI server (src/core/TciProtocol.cpp, TciServer.cpp) implements the
+TCI v2.0 protocol specification published by Expert Electronics. The binary
+audio frame header follows the spec's Stream struct definition. No code was
+copied from ExpertSDR3; this is an independent implementation of the published
+protocol.
+
+  Copyright (c) 2021 Expert Electronics (EE)
+  License: MIT
+  Spec:    https://github.com/ExpertSDR3/TCI
+
+
+14. zlib — Compression Library
+-------------------------------
+Bundled at third_party/zlib/ (v1.3.1) for raw-deflate decompression of
+.ssdr_cfg profile import/export ZIP packages.  Vendored from the upstream
+GitHub release (sha256
+9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23) so the
+version is identical on Linux, macOS, and Windows.  Previously, Linux/macOS
+linked the system zlib and Windows pulled it via vcpkg; bundling unifies the
+three paths per the constitution's Technology Constraint preferring bundled
+libraries.  See #2651.
+
+  Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler
+  License: zlib license (permissive, similar to MIT)
+  Source:  https://github.com/madler/zlib
+
+
+15. Dire Wolf — AFSK Demodulator (algorithmic derivation)
+----------------------------------------------------------
+Bundled at third_party/direwolf_afsk/ as an algorithmic derivation of the
+Dire Wolf "profile A" AFSK demodulator. Rewritten in C++20 for ArtemisSDR-NXT.
+Referenced source files: src/demod_afsk.c, src/dsp.c from Dire Wolf 1.7.
+Used unconditionally for the VHF 1200 baud AX.25 receive path.
+
+  Copyright (C) 2011-2020 John Langner WB2OSZ
+  License: GPL-2.0-or-later (compatible into ArtemisSDR-NXT's GPL-3.0-or-later)
+  Source:  https://github.com/wb2osz/direwolf
+
+
+16. QGeoView — Qt Map Widget (OSM/TMS slippy-map engine)
+--------------------------------------------------------
+Bundled at third_party/QGeoView/ (upstream tag 1.1.0) and compiled as a
+separately-linked static library. Provides the QGraphicsView-based OpenStreetMap
+tile/scene engine behind the reusable MapView widget (PSK Reporter reception map;
+future ArtemisModem APRS map). Demo/sample/CI trees dropped; ArtemisSDR-NXT
+modifications — static-lib build, app-identifying tile User-Agent, restored TLS
+peer verification (upstream shipped a VerifyNone bypass), and HTTPS OSM tile
+URLs — are documented in third_party/QGeoView/AETHERSDR-PATCHES.md.
+
+  Copyright (C) 2018-2025 Andrey Yaroshenko
+  License: LGPL-3.0-or-later
+  Source:  https://github.com/AmonRaNet/QGeoView
+
+
+17. NVIDIA Maxine Audio Effects (AFX) — BNR GPU denoiser (download-on-demand)
+----------------------------------------------------------------------------
+NOT bundled in the source tree or the shipped binary. The optional BNR feature
+downloads an NVIDIA runtime "pack" on demand at first use (see
+src/core/NvidiaAfxPack.cpp and docs/nvidia-bnr.md) and caches it under the app
+data dir. ArtemisSDR-NXT redistributes a subset of these NVIDIA binaries as GitHub
+release assets (the afx-bits-2.1.0 release); CUDA runtime libraries are pulled
+directly from NVIDIA's PyPI wheels at install time (not redistributed by us).
+
+Redistributed / downloaded components:
+  - Maxine Audio Effects runtime (libnv_audiofx.so / NVAudioEffects.dll + the
+    denoiser feature library)
+  - NVIDIA TensorRT inference runtime (nvinfer)
+  - NVIDIA CUDA runtime libraries (cuda-runtime, cuBLAS, cuFFT, nvRTC) — from
+    NVIDIA's PyPI wheels
+  - Per-GPU denoiser model (denoiser_48k.trtpkg)
+
+  Copyright (C) NVIDIA Corporation
+  Licenses: NVIDIA Software License Agreement; Product-Specific Terms for
+            NVIDIA AI Products; NVIDIA Community Model License (denoiser model).
+            The full license texts ship inside the downloaded pack
+            (licenses/ + NOTICE.txt) and the user must accept them on first use.
+  Source:   https://developer.nvidia.com/maxine  (NGC: nvidia/maxine)
+
+
+18. SmartSDR-DSP ThumbDV Waveform Helper
+-----------------------------------------
+Bundled at third_party/smartsdr-dsp/ as a local helper executable for D-Star
+waveform operation with a ThumbDV/DV3000U attached to the user's computer. The
+import is trimmed to the ThumbDV waveform runtime sources from the public
+`thumbDV_support` branch. The historical FTDI D2XX header, static library,
+Windows GUI, IDE files, and packaged `.ssdr_waveform` binary are not bundled.
+ArtemisSDR-NXT replaces the D2XX calls used by the helper with a POSIX termios serial
+compatibility shim and starts the helper as a separate process. The imported
+OpenDV-derived D-STAR framing/state code and its GPL-2.0-only definitions are
+not distributed; they were replaced by the independently implemented `crdv`
+component described below.
+
+The retained Flex GPLv3 GMSK stream modem uses the 15-tap BT 0.35 Gaussian
+interpolator published by MMDVM. MMDVM is GPL-2.0-or-later, which is compatible
+with this GPL-3.0-or-later work. The attribution and local changes are recorded
+in third_party/smartsdr-dsp/AETHERSDR-PATCHES.md.
+
+  Copyright (C) 2014 FlexRadio Systems
+  License: GPL-3.0-or-later
+  Source:  https://github.com/n5ac/smartsdr-dsp
+  Import:  thumbDV_support commit 762297a7d56f9e37c661c550e4b1cbd8b78091f1
+  Patches: third_party/smartsdr-dsp/AETHERSDR-PATCHES.md
+
+  MMDVM modem: Copyright (C) MMDVM contributors
+  License:     GPL-2.0-or-later
+  Source:      https://github.com/g4klx/MMDVM
+
+
+19. crdv - Clean-Room D-STAR and DV3000 Protocol Core
+------------------------------------------------------
+Bundled at third_party/crdv/ and linked into the local waveform helper. This
+portable C17 library independently implements the non-AMBE D-STAR air framing,
+header protection, slow data, bounded receive parser, parameterized modem
+helpers, DV3000 packet framing, and transport parsers. ThumbDV hardware remains
+responsible for AMBE encode/decode. The library does not key a radio or perform
+I/O.
+
+The implementation team was isolated from ArtemisSDR-NXT and the removed code. Its
+sole project-specific input was a sanitized, public-source-backed functional
+specification. The access log, source citations, attestation, integration
+contract, deterministic test results, and content hash manifest are retained
+inside third_party/crdv/.
+
+  Copyright (C) 2026 ArtemisSDR-NXT contributors
+  License: GPL-3.0-or-later
+  Provenance: third_party/crdv/CLEANROOM_PROVENANCE.md
+  Manifest:   third_party/crdv/CONTENT_SHA256.txt
+
+
+20. whisper.cpp (bundling ggml) — Copy Assist ASR Engine
+--------------------------------------------------------
+Vendored under third_party/whisper.cpp/ (library only; see that directory's
+AETHER_VENDORING.md for what was trimmed). Version 1.9.1, upstream commit pinned
+in third_party/whisper.cpp/COMMIT. This is the default on-device speech-to-text
+engine adopted in RFC #4333, and it bundles ggml (third_party/whisper.cpp/ggml/)
+as its tensor library — upstream ships a single MIT LICENSE covering both, which
+is vendored verbatim at third_party/whisper.cpp/LICENSE.
+
+Two files in the vendored ggml Metal backend carry ArtemisSDR-NXT-local changes
+(build-time Metal kernel compilation, #4535 / PR #4553). Every modification is
+recorded in third_party/whisper.cpp/AETHERSDR-PATCHES.md.
+
+  Copyright (c) 2023-2026 The ggml authors
+  License: MIT (see third_party/whisper.cpp/LICENSE)
+  Source:  https://github.com/ggml-org/whisper.cpp
+           https://github.com/ggml-org/ggml
+
+  Model weights are NOT vendored: the ggml-format Whisper models are downloaded
+  on first enable (primary: Hugging Face; fallback: the ArtemisSDR-NXT release
+  mirror), SHA-256-verified, and cached under the user's data dir. The
+  underlying Whisper models are Copyright (c) 2022 OpenAI, MIT-licensed
+  (https://github.com/openai/whisper).
+
+
+21. sherpa-onnx — Non-Whisper ASR Engine (optional)
+---------------------------------------------------
+Pre-built C-API shared library staged at third_party/sherpa-onnx/ by
+scripts/setup/setup-sherpa-onnx.sh (from k2-fsa's releases on x64/macOS, or from
+the ArtemisSDR-NXT `sherpa-onnx-libs` release on linux-aarch64, which is built by
+.github/workflows/build-sherpa-onnx-aarch64.yml). Provides the optional
+"sherpa-onnx model…" Copy Assist backend (offline transducer/Moonshine/
+Paraformer/CTC models). Absent unless the setup script has been run.
+
+  Copyright (c) 2022-2026  Xiaomi Corporation and the k2-fsa/sherpa-onnx authors
+  License: Apache-2.0
+  Source:  https://github.com/k2-fsa/sherpa-onnx
+
+  Bundled inside the sherpa-onnx shared library:
+    - kaldi-native-fbank  Apache-2.0  https://github.com/csukuangfj/kaldi-native-fbank
+    - kaldifst            Apache-2.0  https://github.com/k2-fsa/kaldifst
+    - ONNX Runtime        MIT         (see entry 11; sherpa ships its own copy)
+
+
+22. Silero VAD — Voice-Activity-Detection Model (download-on-demand)
+-------------------------------------------------------------------
+Model weights only; NOT bundled in the binary. Downloaded on first enable of the
+optional Silero VAD option (primary: Hugging Face; fallback: the ArtemisSDR-NXT
+`asr-models-v1` release mirror), SHA-256-verified, cached under the user's data
+dir. Run by ONNX Runtime (entry 11).
+
+  Copyright (c) Silero Team
+  License: MIT
+  Source:  https://github.com/snakers4/silero-vad
+           https://huggingface.co/onnx-community/silero-vad
+
+
+23. WeSpeaker ECAPA-TDNN — Speaker-Embedding Model (download-on-demand)
+----------------------------------------------------------------------
+Model weights only; NOT bundled in the binary. Downloaded on first enable of the
+optional speaker-labeling option (primary: Hugging Face; fallback: the ArtemisSDR-NXT
+`asr-models-v1` release mirror), SHA-256-verified, cached under the user's data
+dir. Trained on VoxCeleb2. Run by ONNX Runtime (entry 11).
+
+  Attribution: "WeSpeaker" by the Wenet Open Source Community (wenet-e2e).
+  License: CC-BY-4.0  (attribution required — https://creativecommons.org/licenses/by/4.0/)
+  Source:  https://github.com/wenet-e2e/wespeaker
+           https://huggingface.co/Wespeaker/wespeaker-ecapa-tdnn512-LM
+
+
+24. Moonshine — Speech-Recognition Model (download-on-demand, via sherpa-onnx)
+-----------------------------------------------------------------------------
+Model weights only; NOT bundled or redistributed by ArtemisSDR-NXT. A user may point
+the "sherpa-onnx model…" folder picker at a Moonshine bundle obtained from the
+sherpa-onnx model zoo. Listed here because ArtemisSDR-NXT documents it as the default
+sherpa-onnx model.
+
+  Copyright (c) 2024 Useful Sensors, Inc.
+  License: MIT
+  Source:  https://github.com/usefulsensors/moonshine
+
+
+25. KiwiSDR Community DX Database
+-----------------------------------
+Bundled at resources/dist.dx_community.json for the "Show KiwiSDR DX Community Spots"
+overlay layer. Contains community-curated utility, beacon, broadcast, and DX spots
+(frequency, mode, station name, notes).
+
+  Copyright (c) John Seamons and KiwiSDR community contributors
+  License: GPL-2.0 / GPL-3.0 / LGPL-2.1 / MIT (per KiwiSDR repository root _LICENSE)
+  Source:  https://github.com/jks-prv/KiwiSDR/blob/master/unix_env/kiwi.config/dist.dx_community.json
+
+
+26. Faster Qwen3-TTS (external Send Assist runtime)
+-------------------------------------------------
+Installed in the operator's isolated Python environment, not vendored or linked
+into ArtemisSDR-NXT. CUDA-graph inference and streaming use the public package API.
+
+  Copyright (c) 2026 Andres Marafioti
+  License: MIT (distributed with the installed package)
+  Version: 0.3.2, source a70afc0f81f7f5f8801c3227968f1102f43f211c
+  Source: https://github.com/andimarafioti/faster-qwen3-tts
+
+
+27. Qt 6.11.1 — Application Framework (with bundled third-party code)
+---------------------------------------------------------------------
+Dynamically linked; the Windows installer ships the unmodified Qt 6.11.1 DLLs
+Qt6Core, Qt6Gui, Qt6Widgets, Qt6Network, Qt6Multimedia, Qt6Svg and
+Qt6WebSockets, plus the platform, style, icon-engine, image-format, multimedia,
+network-information, TLS (Schannel / cert-only) and TUIO plug-ins. Users may
+replace these DLLs with their own compatible builds.
+
+  Copyright (C) The Qt Company Ltd. and other contributors
+  License: LGPL-3.0-only (the LGPL option of Qt's
+           LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only licensing)
+  Source:  https://download.qt.io/archive/qt/6.11/6.11.1/single/
+           (qt-everywhere-src-6.11.1.tar.xz); see licenses/SOURCE-OFFER.md
+
+Qt bundles third-party code inside the shipped modules and plug-ins. Taken
+from the SPDX SBOMs of the Qt kit used for the build (sbom/qtbase-,
+qtimageformats-, qtmultimedia-, qtsvg-6.11.1.spdx.json), the main ones are:
+  - libjpeg-turbo 3.1.4 (qjpeg)        IJG AND BSD-3-Clause
+                                        "This software is based in part on the
+                                        work of the Independent JPEG Group."
+  - libpng 1.6.58 (Qt Gui)              Libpng AND libpng-2.0
+  - libtiff 4.7.1 (qtiff)               libtiff
+  - libwebp 1.6.0 (qwebp)               BSD-3-Clause
+  - FreeType 2.14.3 (Qt Gui)            FTL OR GPL-2.0-only
+  - HarfBuzz 14.2.0 (Qt Gui)            MIT
+  - PCRE2 10.47 (Qt Core)               BSD-3-Clause with PCRE2 binary-like
+                                        packages exception
+  - zlib 1.3.2 (Qt Core/Gui/Network)    Zlib
+  - Unicode Character Database / CLDR   Unicode-3.0
+  - double-conversion, tinycbor, md4c, libpsl + PSL data (MPL-2.0), TLSF,
+    dr_libs, signalsmith-stretch, Vulkan/D3D12 memory allocators and others
+The complete per-component list, copyright statements and every referenced
+licence text are in licenses/Qt-third-party-notices.txt.
+
+
+28. FFmpeg 7.1.3 — Audio/Video Codec Libraries (via Qt Multimedia)
+------------------------------------------------------------------
+Dynamically linked, unmodified: avcodec-61.dll, avformat-61.dll,
+avutil-59.dll, swresample-5.dll, swscale-8.dll (the FFmpeg build supplied with
+the Qt 6.11.1 kit, loaded by Qt Multimedia's ffmpegmediaplugin). Built without
+--enable-gpl and without --enable-nonfree. Configure line (from the DLLs'
+av_configuration string):
+  --prefix=/c/FFmpeg-n7.1.3/build/msvc/installed --disable-programs
+  --disable-doc --disable-debug --enable-network --disable-lzma --enable-pic
+  --disable-vulkan --disable-v4l2-m2m --disable-decoder=truemotion1
+  --enable-zlib --extra-cflags='-IC:/zlib-1.3.1/build/amd64'
+  --extra-ldflags='-LIBPATH:C:/zlib-1.3.1/build/amd64' --toolchain=msvc
+  --enable-shared --disable-static
+
+  Copyright (c) the FFmpeg developers
+  License: LGPL-2.1-or-later (some files under MIT/BSD/ISC/IJG terms; see
+           licenses/FFmpeg-NOTICE.txt)
+  Source:  https://ffmpeg.org/releases/ffmpeg-7.1.3.tar.xz, also provided as an
+           asset on each ArtemisSDR-NXT GitHub release
+           (SHA-256 f0bf043299db9e3caacb435a712fc541fbb07df613c4b893e8b77e67baf3adbe)
+
+
+29. PortAudio — Audio I/O Library
+---------------------------------
+Bundled at third_party/portaudio/ (PortAudio 19.7.0 with the MW0LGE
+double-precision sample-format changes, imported from ArtemisSDR-Next; see
+third_party/portaudio/README.aethersdr.md). Shipped as portaudio.dll.
+
+  Copyright (c) 1999-2006 Ross Bencina and Phil Burk
+  License: MIT (see third_party/portaudio/LICENSE.txt)
+  Source:  https://github.com/PortAudio/portaudio
+
+
+30. Steinberg ASIO SDK 2.3.4 — ASIO host support in PortAudio
+-------------------------------------------------------------
+Downloaded from Steinberg into the build directory at configure time and
+compiled into portaudio.dll for the ASIO host API. The SDK is dual-licensed
+under the proprietary Steinberg ASIO License or the GNU General Public License
+version 3. ArtemisSDR-NXT uses the ASIO SDK under the terms of the GNU General
+Public License version 3 (GPL-3.0); no Steinberg proprietary licence agreement
+is relied on. ASIO is a trademark and software of Steinberg Media Technologies
+GmbH.
+
+  Copyright (c) 2025, Steinberg Media Technologies GmbH, All Rights Reserved
+  License: GPL-3.0 (option b of the SDK's LICENSE.txt; see licenses/ASIO-SDK.txt)
+  Source:  https://www.steinberg.net/developers/
+
+
+31. Steinberg VST3 SDK 3.8.0 — VST3 plug-in hosting
+---------------------------------------------------
+Git submodule at third_party/vst3sdk/ (pinned 58f8da79; only base/,
+pluginterfaces/ and public.sdk/ are used), compiled into the VST host bridge.
+VST is a trademark of Steinberg Media Technologies GmbH.
+
+  Copyright (c) 2025, Steinberg Media Technologies GmbH
+  License: MIT (see third_party/vst3sdk/LICENSE.txt)
+  Source:  https://github.com/steinbergmedia/vst3sdk
+
+
+32. hidapi 0.14.0 — USB HID Device Access
+-----------------------------------------
+Pre-built library staged at third_party/hidapi/; shipped as hidapi.dll.
+hidapi may be used under GPL-3.0, a BSD-style licence or the original HIDAPI
+licence at the user's choice; ArtemisSDR-NXT uses it under GPL-3.0.
+
+  Copyright Alan Ott, Signal 11 Software, and the libusb/hidapi Team
+  License: GPL-3.0 OR BSD-style OR original HIDAPI licence
+  Source:  https://github.com/libusb/hidapi (tag hidapi-0.14.0)
+
+
+33. QtKeychain 0.16.0 — Secure Credential Storage
+-------------------------------------------------
+Pre-built library staged at third_party/qtkeychain/; shipped as
+qt6keychain.dll.
+
+  Copyright (C) 2011-2015 Frank Osterfeld <frank.osterfeld@gmail.com>
+  License: BSD-style (see licenses/QtKeychain-COPYING.txt)
+  Source:  https://github.com/frankosterfeld/qtkeychain (tag 0.16.0)
+
+
+34. libmspack 0.11alpha — CAB/LZX Decompression
+-----------------------------------------------
+Vendored subset at third_party/libmspack/, statically linked, for extracting
+firmware from FlexRadio MSI installers.
+
+  Copyright (C) 2003-2018 Stuart Caie
+  License: LGPL-2.1 (see third_party/libmspack/COPYING.LIB)
+  Source:  https://www.cabextract.org.uk/libmspack/
+
+
+35. libmodem (libmodem_core subset) — AX.25 Packet Demodulator
+--------------------------------------------------------------
+Vendored subset at third_party/libmodem_core/ (upstream commit
+a8a387bc235230b4cefba64c86a5d5363677997c).
+
+  Copyright (c) 2025 Ion Todirel
+  License: MIT (see third_party/libmodem_core/LICENSE.libmodem)
+  Source:  https://github.com/iontodirel/libmodem
+
+
+36. SQLite 3.53.4 — Settings Database
+-------------------------------------
+Amalgamation vendored at third_party/sqlite/, statically linked.
+
+  Author:  D. Richard Hipp and the SQLite developers
+  License: Public domain (https://www.sqlite.org/copyright.html)
+  Source:  https://www.sqlite.org/
+
+
+37. DSEG Font Family v0.46 — LCD-style Display Font
+---------------------------------------------------
+Bundled at third_party/dseg/ and embedded in the application resources.
+
+  Copyright (c) 2017, keshikan (http://www.keshikan.net),
+  with Reserved Font Name "DSEG".
+  License: SIL Open Font License 1.1 (see third_party/dseg/DSEG-LICENSE.txt)
+  Source:  https://github.com/keshikan/DSEG
+
+
+38. Inter — UI Typeface
+-----------------------
+Bundled at third_party/inter/ (Inter-Regular, Inter-Bold) and embedded in the
+application resources.
+
+  Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
+  License: SIL Open Font License 1.1 (see third_party/inter/LICENSE.txt)
+  Source:  https://github.com/rsms/inter
+
+
+39. Country Flag Atlas (flag-icons)
+-----------------------------------
+resources/flags/atlas.png and atlas.json, a 22x16 sprite sheet taken verbatim
+from the ArtemisSDR-Next Assets/Flags folder. Neither repository records the
+upstream source; the sheet is believed to be rendered from the lipis/flag-icons
+set (its sprite keys include flag-icons subdivision codes such as "gb-eng" and
+"sh-ac"). This provenance is not confirmed.
+
+  Copyright (c) 2013 Panayiotis Lipiridis (believed upstream)
+  License: MIT (believed; see licenses/flag-icons-LICENSE.txt)
+  Source:  https://github.com/lipis/flag-icons
+
+
+40. cty.dat — Amateur Radio Country File
+----------------------------------------
+resources/cty.dat, used for callsign-to-DXCC-entity resolution (spot colouring,
+country flags, QRZ hover card).
+
+  Author:  Jim Reisert, AD1C (Big CTY country files)
+  Source:  https://www.country-files.com/
+  Attribution: country data courtesy of AD1C, country-files.com.
+
+
+41. Microsoft Visual C++ Runtime
+--------------------------------
+The installer redistributes the Microsoft Visual C++ runtime DLLs
+(vcruntime140*.dll, msvcp140*.dll, concrt140.dll, vccorlib140.dll,
+vcomp140.dll) as unmodified Distributable Code under the Microsoft Visual
+Studio licence terms. They are system libraries in the GPL sense and are not
+covered by the GPL.
+
+  Copyright (c) Microsoft Corporation
+  License: Microsoft Visual Studio redistributable terms
+  Source:  https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist

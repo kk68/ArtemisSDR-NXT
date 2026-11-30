@@ -1,0 +1,1315 @@
+#include "core/dsp/WdspChannel.h"
+
+#include <aether_wdsp.h>
+#include <fftw3.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <limits>
+#include <mutex>
+#include <new>
+#include <string>
+#include <thread>
+
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace {
+
+// Only ever used to make the wisdom cache's temp filename unique per process.
+long long currentProcessId()
+{
+#ifdef _WIN32
+    return static_cast<long long>(_getpid());
+#else
+    return static_cast<long long>(::getpid());
+#endif
+}
+
+constexpr int kWdspChannelCount = 32;
+constexpr int kRxChannelType = 0;
+constexpr int kTxChannelType = 1;
+
+std::mutex g_channelMutex;
+std::mutex g_setupMutex;
+std::array<bool, kWdspChannelCount> g_channelsInUse {};
+
+// WDSP builds its FFTs with FFTW_PATIENT (35 plans per channel), which re-runs
+// exhaustive measurement on every OpenChannel — ~a minute per channel open.
+// FFTW wisdom is global: prime it once from a persisted cache so those plans are
+// imported instantly. First run still measures (and caches); later runs import.
+// Called under g_setupMutex, so this global FFTW-planner I/O never races a
+// concurrent OpenChannel. (WDSPwisdom() itself is Windows-console-only, so we use
+// FFTW's portable wisdom API directly.)
+std::string wisdomPath()
+{
+    namespace fs = std::filesystem;
+    fs::path dir;
+    // Explicit override, consulted before anything else. This exists so a TEST
+    // process can be pointed at a build-local cache and be structurally unable
+    // to reach the operator's real one — see tests/TestWdspWisdomIsolation.cpp,
+    // which sets it before main() so it holds for a test binary run DIRECTLY,
+    // not only for one launched through ctest.
+    //
+    // Redirecting beats suppressing the export: the tests keep a persistent
+    // cache of their own, so repeat runs import instead of re-measuring, and
+    // there is no "did we remember to disable writing" question left to get
+    // wrong. Never set by the app.
+    if (const char* override = std::getenv("AETHER_WDSP_WISDOM_DIR");
+        override != nullptr && *override != '\0') {
+        dir = override;
+        std::error_code overrideEc;
+        fs::create_directories(dir, overrideEc);   // best-effort
+        return (dir / "wdsp-fftw-wisdom").string();
+    }
+#ifdef _WIN32
+    if (const char* la = std::getenv("LOCALAPPDATA")) dir = la;
+#else
+    if (const char* xdg = std::getenv("XDG_CACHE_HOME")) dir = xdg;
+    else if (const char* home = std::getenv("HOME")) dir = fs::path(home) / ".cache";
+#endif
+    if (dir.empty()) {
+        std::error_code ec;
+        dir = fs::temp_directory_path(ec);
+    }
+    dir /= "aethersdr";
+    std::error_code ec;
+    fs::create_directories(dir, ec);   // best-effort
+    return (dir / "wdsp-fftw-wisdom").string();
+}
+
+// Test/CI escape hatch: bound how long FFTW may spend measuring each plan.
+//
+// WDSP builds every FFT with FFTW_PATIENT, which is right for a radio session
+// and ruinous for a test suite: the first OpenChannel in a cold process spends
+// 20 s (macOS, arm64) to 190 s (CI, x86_64) measuring plans, and a CI container
+// starts cold on every single run. That cost is not the tests' own work and it
+// buys them nothing -- a correctness test cares that the FFT is right, never
+// that it is optimal.
+//
+// AETHER_WDSP_FFTW_TIMELIMIT=<seconds> caps the planner via FFTW's own
+// documented global setting, so no vendored WDSP source has to be patched to
+// reach the flag it hardcodes. Measured on this machine, 15 representative
+// PATIENT plans: 4.79 s unbounded, 0.02 s at 0.001. The bound is approximate
+// and applies PER PLAN, not to the process -- FFTW cannot interrupt a single
+// measurement -- so the total still scales with the number of plans. Do not
+// read a 0.001 limit as "planning takes 1 ms".
+//
+// UNSET IS THE SHIPPING PATH. A radio session never sets this and gets the
+// full PATIENT plans it always had.
+//
+// A bounded process also NEVER WRITES THE WISDOM CACHE (see open()). Plans
+// measured under a time limit are worse than the ones a real session wants,
+// and the cache is shared with the app -- exporting them would hand the
+// operator's radio the test suite's rushed plans. That is the whole reason
+// this is one knob and not two: it is not possible to bound the planner and
+// forget to isolate the cache.
+double plannerTimeLimitSeconds()
+{
+    static const double limit = [] {
+        const char* raw = std::getenv("AETHER_WDSP_FFTW_TIMELIMIT");
+        if (raw == nullptr || *raw == '\0')
+            return -1.0;
+        char* end = nullptr;
+        const double parsed = std::strtod(raw, &end);
+        // A malformed value is ignored rather than treated as 0: silently
+        // rushing every plan because someone typed "yes" would be a very
+        // quiet way to ship bad plans.
+        if (end == raw || !std::isfinite(parsed) || parsed < 0.0)
+            return -1.0;
+        return parsed;
+    }();
+    return limit;
+}
+
+// True when this process is running with a bounded planner, i.e. its measured
+// plans are not good enough to publish to the shared cache.
+bool plannerIsBounded()
+{
+    return plannerTimeLimitSeconds() >= 0.0;
+}
+
+void loadWisdomOnce()
+{
+    static std::once_flag flag;
+    std::call_once(flag, [] {
+        // Before the first plan, so it governs every one of them. FFTW's
+        // default is FFTW_NO_TIMELIMIT and we only ever move off it here.
+        if (plannerIsBounded())
+            fftw_set_timelimit(plannerTimeLimitSeconds());
+        fftw_import_wisdom_from_filename(wisdomPath().c_str());
+    });
+}
+
+// Write the wisdom cache NOW. Called at the end of open(), under g_setupMutex,
+// where the expensive PATIENT plans have just been measured.
+//
+// EAGER, not only at exit, because at-exit persistence turned out to persist
+// almost nothing. The process dies through Hl2EmergencyStop's handler, which
+// restores SIG_DFL and re-raises so the kill looks exactly like an unhandled
+// one — and an unhandled signal does not run std::atexit. Neither does a crash
+// or a Force Quit. Measured: connect (21 s of FFTW planning), SIGTERM the app,
+// relaunch, connect again — 21 s a SECOND time, with the cache file never
+// created. Every operator who has ever force-quit was paying first-run cost on
+// every run, which is what made a genuinely one-time expense feel permanent.
+//
+// A channel open is rare (connect, add panadapter, rate change) and this writes
+// ~10-50 KB, so paying it per open is not a cost worth optimizing. It runs on
+// the I/O thread, never the GUI thread.
+//
+// WRITE-THEN-RENAME, not a direct write, because this file is shared across
+// PROCESSES and g_setupMutex only serialises threads within one of them. An
+// app instance, a second app instance and the test suite (which ctest runs
+// -j8) all export to the same path, and fftw_export_wisdom_to_filename opens
+// with "w" — it truncates first, so two concurrent exporters leave a short
+// file, and a reader importing mid-write gets a partial one that FFTW rejects
+// WHOLESALE. Observed exactly that: a 48 KB cache came back as 13 KB after a
+// parallel test run, which is a cache that silently stopped working.
+//
+// rename(2) is atomic within a filesystem, so a reader sees either the old
+// complete file or the new complete file, and concurrent writers merely race
+// to be last. The temp name carries the pid so two exporters never share it.
+void exportWisdomNow()
+{
+    namespace fs = std::filesystem;
+    const fs::path final = wisdomPath();
+    const fs::path tmp = fs::path(final).concat(
+        ".tmp." + std::to_string(currentProcessId()));
+    if (!fftw_export_wisdom_to_filename(tmp.string().c_str())) {
+        // It opens with "w", so a failure part way through still leaves a SHORT
+        // file sitting next to the real cache. The name is per-process rather
+        // than per-call, so an unwritable cache directory keeps exactly one of
+        // them rather than accumulating — but a truncated wisdom file is a trap
+        // for whoever debugs this next, so do not leave one.
+        std::error_code rmEc;
+        fs::remove(tmp, rmEc);
+        return;
+    }
+    std::error_code ec;
+    fs::rename(tmp, final, ec);
+    if (ec)
+        fs::remove(tmp, ec);   // leave no debris behind a failed publish
+}
+
+// Persist at process exit as well, so plans measured OUTSIDE an open() —
+// SetRXAMode and SetRXABandpassFreqs build their own when the operator changes
+// mode or drags a filter edge — are cached too. Those are not worth a file
+// write each (a filter drag delivers them at ~30 Hz), so exit is the right
+// moment for them, on the runs where exit is reached at all.
+void armWisdomExportOnce()
+{
+    static std::once_flag flag;
+    std::call_once(flag, [] { std::atexit([] { exportWisdomNow(); }); });
+}
+
+int acquireChannelId()
+{
+    const std::scoped_lock lock(g_channelMutex);
+    for (int channel = 0; channel < kWdspChannelCount; ++channel) {
+        if (!g_channelsInUse[static_cast<std::size_t>(channel)]) {
+            g_channelsInUse[static_cast<std::size_t>(channel)] = true;
+            return channel;
+        }
+    }
+    return -1;
+}
+
+void releaseChannelId(int channel)
+{
+    if (channel < 0 || channel >= kWdspChannelCount) {
+        return;
+    }
+    const std::scoped_lock lock(g_channelMutex);
+    g_channelsInUse[static_cast<std::size_t>(channel)] = false;
+}
+
+void setError(std::string* error, const char* message)
+{
+    if (error != nullptr) {
+        *error = message;
+    }
+}
+
+} // namespace
+
+namespace {
+
+// Apply the full AGC surface, mirroring pihpsdr's set_agc(). SetRXAAGCMode on
+// its own leaves slope and the time constants at WDSP's defaults, and the
+// default slope of 0 is total compression — it lifts the noise floor to the
+// gain ceiling and clips. The per-mode constants match wcpAGC's own presets;
+// setting them explicitly keeps the behaviour pinned if those defaults move.
+void applyRxAgc(int channel, int mode, double topDb, int slopeDb, double fixedDb)
+{
+    SetRXAAGCMode(channel, mode);
+    SetRXAAGCSlope(channel, slopeDb);
+    SetRXAAGCTop(channel, topDb);
+    SetRXAAGCFixed(channel, fixedDb);
+    switch (mode) {
+    case 1:   // long
+        SetRXAAGCAttack(channel, 2);
+        SetRXAAGCHang(channel, 2000);
+        SetRXAAGCDecay(channel, 2000);
+        SetRXAAGCHangThreshold(channel, 0);
+        break;
+    case 2:   // slow
+        SetRXAAGCAttack(channel, 2);
+        SetRXAAGCHang(channel, 1000);
+        SetRXAAGCDecay(channel, 500);
+        SetRXAAGCHangThreshold(channel, 0);
+        break;
+    case 3:   // medium
+        SetRXAAGCAttack(channel, 2);
+        SetRXAAGCHang(channel, 0);
+        SetRXAAGCDecay(channel, 250);
+        SetRXAAGCHangThreshold(channel, 100);
+        break;
+    case 4:   // fast
+        SetRXAAGCAttack(channel, 2);
+        SetRXAAGCHang(channel, 0);
+        SetRXAAGCDecay(channel, 50);
+        SetRXAAGCHangThreshold(channel, 100);
+        break;
+    default:  // off — only the fixed gain matters
+        break;
+    }
+}
+
+}  // namespace
+
+std::unique_ptr<WdspChannel> WdspChannel::create(const Config& config,
+                                                 std::string* error) noexcept
+{
+    if (!validateConfig(config, error)) {
+        return nullptr;
+    }
+    if (GetWDSPVersion() != 210) {
+        setError(error, "The linked WDSP library is not version 2.10");
+        return nullptr;
+    }
+
+    const int channelId = acquireChannelId();
+    if (channelId < 0) {
+        setError(error, "All WDSP channel slots are in use");
+        return nullptr;
+    }
+
+    std::unique_ptr<WdspChannel> channel(new (std::nothrow) WdspChannel(channelId, config));
+    if (!channel) {
+        releaseChannelId(channelId);
+        setError(error, "Could not allocate the WDSP channel owner");
+        return nullptr;
+    }
+    channel->open();
+    return channel;
+}
+
+WdspChannel::WdspChannel(int channelId, const Config& config) noexcept
+    : m_channelId(channelId)
+    , m_config(config)
+    , m_outputBlockSize(computeOutputBlockSize(config))
+{
+}
+
+WdspChannel::~WdspChannel()
+{
+    m_controlOperation.store(true, std::memory_order_seq_cst);
+    while (m_callbacksInFlight.load(std::memory_order_seq_cst) != 0) {
+        // Yield to the real-time thread we are draining rather than burning a
+        // core; avoids priority inversion if it was preempted mid-fexchange2.
+        std::this_thread::yield();
+    }
+    close();
+    releaseChannelId(m_channelId);
+}
+
+WdspChannel::ProcessResult WdspChannel::processIq(std::span<const float> inputI,
+                                                  std::span<const float> inputQ,
+                                                  std::span<float> outputLeft,
+                                                  std::span<float> outputRight) noexcept
+{
+    if (inputI.size() != m_config.inputBlockSize || inputQ.size() != inputI.size() ||
+        outputLeft.size() != m_outputBlockSize || outputRight.size() != outputLeft.size()) {
+        return ProcessResult::InvalidBuffer;
+    }
+    if (m_controlOperation.load(std::memory_order_seq_cst)) {
+        return ProcessResult::Busy;
+    }
+
+    m_callbacksInFlight.fetch_add(1, std::memory_order_seq_cst);
+    if (m_controlOperation.load(std::memory_order_seq_cst)) {
+        m_callbacksInFlight.fetch_sub(1, std::memory_order_seq_cst);
+        return ProcessResult::Busy;
+    }
+
+    const uint64_t allocationsBefore = wdspPortAllocationSequence();
+    int wdspError = 0;
+
+    // ── Noise blanker, ahead of the channel ───────────────────────────────
+    //
+    // Inside the allocation-guarded window deliberately: xanb() allocates
+    // nothing today, and if a future WDSP snapshot changes that, this reports
+    // AllocationViolation rather than letting a malloc land on the real-time
+    // path unnoticed.
+    const float* channelI = inputI.data();
+    const float* channelQ = inputQ.data();
+    if (m_nbActive.load(std::memory_order_relaxed)) {
+        if (m_nbHold.load(std::memory_order_relaxed)) {
+            // Transmitting. Skip the stage entirely — see setNoiseBlankerHold.
+        } else {
+            // DELIBERATELY NOT FLUSHED on the way out of a hold, and this is
+            // the whole point of holding rather than muting. The stage was
+            // SKIPPED while held, not fed, so its running average still holds
+            // the pre-transmit signal level and it is already armed for the
+            // first receive sample.
+            //
+            // Flushing here would reset that average to full scale, and at
+            // backtau = 0.05 s nothing could exceed threshold * average for
+            // ~200 ms — an unarmed blanker at the start of every receive
+            // period, which is exactly the failure aether_wdsp.h's ARMING
+            // DELAY note warns about and exactly the window this hold exists
+            // to protect. Measured: with a flush here the blanked/unblanked
+            // impulse peak ratio was 1.000 for the first 200 ms after each
+            // transmit — bit-identical to the blanker being switched off —
+            // against 0.43 once settled. Without it, 0.52 immediately.
+            //
+            // What the delay line carries across the hold is trans_count +
+            // adv_count samples: 8 at tau/advtime = 0.0001 s, or 0.17 ms of
+            // pre-transmit audio. That is not worth de-arming the stage for.
+            const std::size_t n = inputI.size();
+            for (std::size_t k = 0; k < n; ++k) {
+                m_nbInterleaved[2 * k] = static_cast<double>(inputI[k]);
+                m_nbInterleaved[2 * k + 1] = static_cast<double>(inputQ[k]);
+            }
+            // In place: ANB reads and writes the same buffer.
+            xanbEXT(m_channelId, m_nbInterleaved.data(), m_nbInterleaved.data());
+            for (std::size_t k = 0; k < n; ++k) {
+                m_nbI[k] = static_cast<float>(m_nbInterleaved[2 * k]);
+                m_nbQ[k] = static_cast<float>(m_nbInterleaved[2 * k + 1]);
+            }
+            channelI = m_nbI.data();
+            channelQ = m_nbQ.data();
+        }
+    }
+
+    fexchange2(m_channelId,
+               const_cast<float*>(channelI),
+               const_cast<float*>(channelQ),
+               outputLeft.data(), outputRight.data(), &wdspError);
+    const uint64_t allocationsAfter = wdspPortAllocationSequence();
+    m_callbacksInFlight.fetch_sub(1, std::memory_order_seq_cst);
+
+    if (allocationsAfter != allocationsBefore) {
+        return ProcessResult::AllocationViolation;
+    }
+    if (wdspError == -2) {
+        return ProcessResult::Underrun;
+    }
+    if (wdspError != 0) {
+        return ProcessResult::EngineError;
+    }
+    return ProcessResult::Ok;
+}
+
+bool WdspChannel::reconfigure(const Config& config, std::string* error) noexcept
+{
+    if (!validateConfig(config, error) || !beginControlOperation()) {
+        if (error != nullptr && error->empty()) {
+            *error = "WDSP channel is processing audio";
+        }
+        return false;
+    }
+
+    close();
+    m_config = config;
+    m_outputBlockSize = computeOutputBlockSize(m_config);
+    open();
+    endControlOperation();
+    return true;
+}
+
+bool WdspChannel::setMode(Mode mode) noexcept
+{
+    if (!beginControlOperation()) {
+        return false;
+    }
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        if (m_config.direction == Direction::Receive) {
+            SetRXAMode(m_channelId, wdspMode(mode));
+            SetRXAANFRun(m_channelId,
+                m_config.autoNotchEnabled && supportsAutoNotch(mode) ? 1 : 0);
+            // The squelch gate follows the mode too (fmsq in FM, amsq
+            // elsewhere); m_config.mode must be current before it is chosen.
+            m_config.mode = mode;
+            applyRxSquelch();
+        } else {
+            SetTXAMode(m_channelId, wdspMode(mode));
+        }
+    }
+    m_config.mode = mode;
+    endControlOperation();
+    return true;
+}
+
+bool WdspChannel::setFilter(double lowHz, double highHz) noexcept
+{
+    if (!std::isfinite(lowHz) || !std::isfinite(highHz) || lowHz >= highHz ||
+        !beginControlOperation()) {
+        return false;
+    }
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        if (m_config.direction == Direction::Receive) {
+            // RXASetPassband, not SetRXABandpassFreqs: the latter sets only the
+            // bandpass and leaves the NBP stage — the filter actually in
+            // circuit — untouched, so nothing selects a sideband. Both
+            // reference clients use the composite call.
+            SetRXABandpassFreqs(m_channelId, lowHz, highHz);
+            RXANBPSetFreqs(m_channelId, lowHz, highHz);
+        } else {
+            SetTXABandpassFreqs(m_channelId, lowHz, highHz);
+        }
+    }
+    m_config.filterLowHz = lowHz;
+    m_config.filterHighHz = highHz;
+    endControlOperation();
+    return true;
+}
+
+bool WdspChannel::reset() noexcept
+{
+    if (!beginControlOperation()) {
+        return false;
+    }
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        FlushChannelNow(m_channelId);
+    }
+    endControlOperation();
+    return true;
+}
+
+bool WdspChannel::setTxPanelGain(double linearGain) noexcept
+{
+    if (m_config.direction != Direction::Transmit || !std::isfinite(linearGain)
+        || linearGain < 0.0 || !beginControlOperation()) {
+        return false;
+    }
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        SetTXAPanelGain1(m_channelId, linearGain);
+    }
+    m_config.txPanelGain = linearGain;
+    endControlOperation();
+    return true;
+}
+
+bool WdspChannel::setTxCfirEnabled(bool enabled) noexcept
+{
+    if (m_config.direction != Direction::Transmit || !beginControlOperation()) {
+        return false;
+    }
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        SetTXACFIRRun(m_channelId, enabled ? 1 : 0);
+    }
+    m_config.txCfirEnabled = enabled;
+    endControlOperation();
+    return true;
+}
+
+bool WdspChannel::setTxCompressor(bool enabled, double gainDb) noexcept
+{
+    if (m_config.direction != Direction::Transmit || !std::isfinite(gainDb)
+        || gainDb < 0.0 || !beginControlOperation()) {
+        return false;
+    }
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        SetTXACompressorGain(m_channelId, gainDb);
+        SetTXACompressorRun(m_channelId, enabled ? 1 : 0);
+    }
+    m_config.txCompressorEnabled = enabled;
+    m_config.txCompressorGainDb = gainDb;
+    endControlOperation();
+    return true;
+}
+
+bool WdspChannel::setTxLevelerEnabled(bool enabled) noexcept
+{
+    if (m_config.direction != Direction::Transmit || !beginControlOperation()) {
+        return false;
+    }
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        SetTXALevelerSt(m_channelId, enabled ? 1 : 0);
+    }
+    m_config.txLevelerEnabled = enabled;
+    endControlOperation();
+    return true;
+}
+
+bool WdspChannel::setTxTwoToneGenerator(bool on, double f1Hz, double f2Hz, double magnitude) noexcept
+{
+    if (m_config.direction != Direction::Transmit || m_channelId < 0) return false;
+    const std::scoped_lock setupLock(g_setupMutex);
+    if (on) {
+        SetTXAPostGenMode(m_channelId, 1);
+        SetTXAPostGenTTFreq(m_channelId, f1Hz, f2Hz);
+        SetTXAPostGenTTMag(m_channelId, magnitude, magnitude);
+    }
+    SetTXAPostGenRun(m_channelId, on ? 1 : 0);
+    return true;
+}
+
+// ── PureSignal ──────────────────────────────────────────────────────────────
+
+bool WdspChannel::pureSignalConfigure(int feedbackRateHz, double hardwarePeak) noexcept
+{
+    if (m_config.direction != Direction::Transmit || m_channelId < 0
+        || feedbackRateHz <= 0 || !(hardwarePeak > 0.0)) {
+        return false;
+    }
+    const std::scoped_lock setupLock(g_setupMutex);
+    SetPSFeedbackRate(m_channelId, feedbackRateHz);
+    SetPSHWPeak(m_channelId, hardwarePeak);
+    // Thetis' and pihpsdr's settings: 0.2 s mox delay (WDSP's own default is
+    // 0.1), no loop delay, no amplifier delay.
+    SetPSMoxDelay(m_channelId, 0.2);
+    SetPSLoopDelay(m_channelId, 0.0);
+    SetPSTXDelay(m_channelId, 0.0);
+    return true;
+}
+
+bool WdspChannel::pureSignalSetRunCalibration(bool run) noexcept
+{
+    if (m_config.direction != Direction::Transmit || m_channelId < 0) return false;
+    const std::scoped_lock setupLock(g_setupMutex);
+    SetPSRunCal(m_channelId, run ? 1 : 0);
+    return true;
+}
+
+bool WdspChannel::pureSignalSetMox(bool keyed) noexcept
+{
+    if (m_config.direction != Direction::Transmit || m_channelId < 0) return false;
+    const std::scoped_lock setupLock(g_setupMutex);
+    SetPSMox(m_channelId, keyed ? 1 : 0);
+    return true;
+}
+
+bool WdspChannel::pureSignalControl(bool reset, bool manualCal, bool automode, bool turnOn) noexcept
+{
+    if (m_config.direction != Direction::Transmit || m_channelId < 0) return false;
+    const std::scoped_lock setupLock(g_setupMutex);
+    SetPSControl(m_channelId, reset ? 1 : 0, manualCal ? 1 : 0, automode ? 1 : 0, turnOn ? 1 : 0);
+    return true;
+}
+
+void WdspChannel::pureSignalFeed(const double* reference, const double* feedback, int pairs) noexcept
+{
+    if (m_config.direction != Direction::Transmit || m_channelId < 0
+        || reference == nullptr || feedback == nullptr || pairs <= 0) {
+        return;
+    }
+    // pscc takes the calibrator's own critical section; no setup lock, this
+    // runs on the receive thread at the feedback rate.
+    pscc(m_channelId, pairs, const_cast<double*>(reference), const_cast<double*>(feedback));
+}
+
+WdspChannel::PureSignalInfo WdspChannel::pureSignalInfo() const noexcept
+{
+    PureSignalInfo out;
+    if (m_config.direction != Direction::Transmit || m_channelId < 0) return out;
+    GetPSInfo(m_channelId, out.info.data());
+    GetPSMaxTX(m_channelId, &out.maxTx);
+    GetPSHWPeak(m_channelId, &out.hardwarePeak);
+    return out;
+}
+
+bool WdspChannel::setAgc(int agcMode, double maximumGainDb) noexcept
+{
+    // RX-only: SetRXAAGC* has no transmit counterpart, and a TX channel has no
+    // AGC stage to configure.
+    if (m_config.direction != Direction::Receive || !std::isfinite(maximumGainDb) ||
+        !beginControlOperation()) {
+        return false;
+    }
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        applyRxAgc(m_channelId, agcMode, maximumGainDb,
+                   m_config.agcSlopeDb, m_config.agcFixedGainDb);
+    }
+    m_config.agcMode = agcMode;
+    m_config.maximumAgcGainDb = maximumGainDb;
+    endControlOperation();
+    return true;
+}
+
+bool WdspChannel::setAgcThreshold(double thresholdDb,
+                                  AgcGuideReadback* readback) noexcept
+{
+    if (m_config.direction != Direction::Receive || !std::isfinite(thresholdDb)
+        || !beginControlOperation()) {
+        return false;
+    }
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        SetRXAAGCThresh(m_channelId, thresholdDb,
+                       static_cast<double>(m_config.dspBlockSize),
+                       static_cast<double>(m_config.dspSampleRate));
+        if (readback) {
+            GetRXAAGCThresh(m_channelId, &readback->thresholdDb,
+                           static_cast<double>(m_config.dspBlockSize),
+                           static_cast<double>(m_config.dspSampleRate));
+            GetRXAAGCHangLevel(m_channelId, &readback->hangLevelDb);
+        }
+    }
+    endControlOperation();
+    return true;
+}
+
+bool WdspChannel::agcGuideReadback(AgcGuideReadback* readback) noexcept
+{
+    if (!readback || m_config.direction != Direction::Receive
+        || !beginControlOperation()) {
+        return false;
+    }
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        GetRXAAGCThresh(m_channelId, &readback->thresholdDb,
+                       static_cast<double>(m_config.dspBlockSize),
+                       static_cast<double>(m_config.dspSampleRate));
+        GetRXAAGCHangLevel(m_channelId, &readback->hangLevelDb);
+    }
+    endControlOperation();
+    return true;
+}
+
+bool WdspChannel::setShift(double shiftHz) noexcept
+{
+    if (m_config.direction != Direction::Receive || !std::isfinite(shiftHz)
+        || !beginControlOperation()) {
+        return false;
+    }
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        SetRXAShiftFreq(m_channelId, shiftHz);
+        // Running the stage at 0 Hz costs a pointless rotate per sample, so
+        // switch it off when there is no offset to apply.
+        SetRXAShiftRun(m_channelId, shiftHz != 0.0 ? 1 : 0);
+        m_shiftHz = shiftHz;
+        // The notch database tracks the shift separately and WDSP never links
+        // the two itself. Both reference clients set them together (Thetis
+        // radio.cs RXOsc sets SetRXAShiftFreq and RXANBPSetShiftFrequency on
+        // the same line); setting only the first leaves every notch offset by
+        // the shift, which stays invisible until someone tunes off centre.
+        applyNotchShift();
+    }
+    endControlOperation();
+    return true;
+}
+
+void WdspChannel::applyNotchShift() noexcept
+{
+    // Caller holds g_setupMutex.
+    //
+    // The SAME value the shift stage got, not a negation of it. Thetis sets
+    // both on one line from one variable (radio.cs RXOsc) for the same reason:
+    // the notch database is not a second opinion about the shift, it is the
+    // copy the filter-mask rebuild reads.
+    RXANBPSetShiftFrequency(m_channelId, m_shiftHz);
+}
+
+bool WdspChannel::addNotch(int index, double centerHz, double widthHz,
+                           bool active) noexcept
+{
+    if (m_config.direction != Direction::Receive || index < 0
+        || !std::isfinite(centerHz) || !std::isfinite(widthHz) || widthHz <= 0.0
+        || !beginControlOperation()) {
+        return false;
+    }
+    int result = -1;
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        result = RXANBPAddNotch(m_channelId, index, centerHz, widthHz,
+                                active ? 1 : 0);
+    }
+    endControlOperation();
+    return result == 0;
+}
+
+bool WdspChannel::editNotch(int index, double centerHz, double widthHz,
+                            bool active) noexcept
+{
+    if (m_config.direction != Direction::Receive || index < 0
+        || !std::isfinite(centerHz) || !std::isfinite(widthHz) || widthHz <= 0.0
+        || !beginControlOperation()) {
+        return false;
+    }
+    int result = -1;
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        result = RXANBPEditNotch(m_channelId, index, centerHz, widthHz,
+                                 active ? 1 : 0);
+    }
+    endControlOperation();
+    return result == 0;
+}
+
+bool WdspChannel::removeNotch(int index) noexcept
+{
+    if (m_config.direction != Direction::Receive || index < 0
+        || !beginControlOperation()) {
+        return false;
+    }
+    int result = -1;
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        result = RXANBPDeleteNotch(m_channelId, index);
+    }
+    endControlOperation();
+    return result == 0;
+}
+
+bool WdspChannel::setNotchesEnabled(bool on) noexcept
+{
+    if (m_config.direction != Direction::Receive || !beginControlOperation()) {
+        return false;
+    }
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        RXANBPSetNotchesRun(m_channelId, on ? 1 : 0);
+    }
+    endControlOperation();
+    return true;
+}
+
+bool WdspChannel::setNotchTuneFrequency(double tuneHz) noexcept
+{
+    if (m_config.direction != Direction::Receive || !std::isfinite(tuneHz)
+        || !beginControlOperation()) {
+        return false;
+    }
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        RXANBPSetTuneFrequency(m_channelId, tuneHz);
+    }
+    endControlOperation();
+    return true;
+}
+
+int WdspChannel::notchCount() const noexcept
+{
+    if (m_config.direction != Direction::Receive)
+        return 0;
+    // RXANBPGetNumNotches takes the channel's own csDSP, so it is safe against
+    // the DSP thread — but not against close() on another thread, which frees
+    // the NOTCHDB under g_setupMutex. Every other accessor on this class either
+    // goes through beginControlOperation() or takes that lock; these two are
+    // read-only and cheap, so the lock is all they need to match the contract.
+    const std::scoped_lock setupLock(g_setupMutex);
+    if (!m_open)
+        return 0;
+    int count = 0;
+    RXANBPGetNumNotches(m_channelId, &count);
+    return count;
+}
+
+bool WdspChannel::notchAt(int index, double* centerHz, double* widthHz,
+                          bool* active) const noexcept
+{
+    if (m_config.direction != Direction::Receive || index < 0)
+        return false;
+    // See notchCount() — same interlock, same reason.
+    const std::scoped_lock setupLock(g_setupMutex);
+    if (!m_open)
+        return false;
+    double center = 0.0;
+    double width = 0.0;
+    int isActive = 0;
+    if (RXANBPGetNotch(m_channelId, index, &center, &width, &isActive) != 0)
+        return false;
+    if (centerHz != nullptr) *centerHz = center;
+    if (widthHz != nullptr) *widthHz = width;
+    if (active != nullptr) *active = isActive != 0;
+    return true;
+}
+
+double WdspChannel::minimumNotchWidthHz() const noexcept
+{
+    // WDSP's own min_notch_width() (nbp.c) for the window type RXA.c creates the
+    // stage with (wintype 0). Mirrored here rather than exposed from WDSP
+    // because the value is needed to *offer* widths, before any notch exists.
+    if (m_config.direction != Direction::Receive || m_config.filterTaps <= 0
+        || m_config.dspSampleRate <= 0) {
+        return 0.0;
+    }
+    return 1600.0 / (static_cast<double>(m_config.filterTaps) / 256.0)
+           * (static_cast<double>(m_config.dspSampleRate) / 48000.0);
+}
+
+double WdspChannel::meter(Meter which) const noexcept
+{
+    if (m_config.direction != Direction::Receive)
+        return -300.0;
+    return GetRXAMeter(m_channelId, static_cast<int>(which));
+}
+
+std::size_t WdspChannel::outputBlockSize() const noexcept
+{
+    return m_outputBlockSize;
+}
+
+std::size_t WdspChannel::computeOutputBlockSize(const Config& config) noexcept
+{
+    // Exact: validateConfig() guarantees inputSampleRate > 0 and that
+    // inputBlockSize * outputSampleRate is a whole multiple of inputSampleRate.
+    return config.inputBlockSize * static_cast<std::size_t>(config.outputSampleRate) /
+           static_cast<std::size_t>(config.inputSampleRate);
+}
+
+uint64_t WdspChannel::allocationSequenceForTest() noexcept
+{
+    return wdspPortAllocationSequence();
+}
+
+uint64_t WdspChannel::outstandingAllocationsForTest() noexcept
+{
+    return wdspPortOutstandingAllocations();
+}
+
+std::unique_lock<std::mutex> WdspChannel::fftwSetupLock()
+{
+    return std::unique_lock<std::mutex>(g_setupMutex);
+}
+
+bool WdspChannel::validateConfig(const Config& config, std::string* error) noexcept
+{
+    if (config.inputBlockSize == 0 || config.dspBlockSize == 0 ||
+        config.inputBlockSize > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+        config.dspBlockSize > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        setError(error, "WDSP block sizes must be positive 32-bit values");
+        return false;
+    }
+    if (config.inputSampleRate <= 0 || config.dspSampleRate <= 0 ||
+        config.outputSampleRate <= 0) {
+        setError(error, "WDSP sample rates must be positive");
+        return false;
+    }
+    if ((config.inputSampleRate % config.dspSampleRate != 0 &&
+         config.dspSampleRate % config.inputSampleRate != 0) ||
+        (config.outputSampleRate % config.dspSampleRate != 0 &&
+         config.dspSampleRate % config.outputSampleRate != 0) ||
+        (config.inputBlockSize * static_cast<std::size_t>(config.outputSampleRate)) %
+            static_cast<std::size_t>(config.inputSampleRate) != 0) {
+        setError(error, "WDSP rates and block sizes must have integral ratios");
+        return false;
+    }
+    if (!std::isfinite(config.filterLowHz) || !std::isfinite(config.filterHighHz) ||
+        config.filterLowHz >= config.filterHighHz) {
+        setError(error, "WDSP filter edges are invalid");
+        return false;
+    }
+    if (config.direction == Direction::Transmit && config.mode == Mode::Wbfm) {
+        setError(error, "WDSP TX does not define a WBFM mode");
+        return false;
+    }
+    if (config.direction == Direction::Transmit
+        && (!std::isfinite(config.txAmCarrierLevel)
+            || config.txAmCarrierLevel < 0.0 || config.txAmCarrierLevel > 1.0
+            || !std::isfinite(config.txFmDeviationHz)
+            || config.txFmDeviationHz <= 0.0
+            || !std::isfinite(config.txPanelGain) || config.txPanelGain < 0.0
+            || config.txAlcDecayMs < 0
+            || !std::isfinite(config.txAlcMaximumGainDb)
+            || config.txLevelerDecayMs < 0
+            || !std::isfinite(config.txLevelerMaximumGainDb)
+            || !std::isfinite(config.txCompressorGainDb))) {
+        setError(error, "WDSP TX modulation or gain settings are invalid");
+        return false;
+    }
+    return true;
+}
+
+int WdspChannel::wdspMode(Mode mode) noexcept
+{
+    return static_cast<int>(mode);
+}
+
+double WdspChannel::noiseBlankerThresholdForLevel(int level) noexcept
+{
+    const double clamped = std::clamp(static_cast<double>(level), 0.0, 100.0);
+    // Geometric from 100 down to 4 — see the header. 0.04 is 4/100, so the
+    // exponent form makes the endpoints readable: 100 * 0.04^0 = 100 and
+    // 100 * 0.04^1 = 4, with the midpoint at 100 * 0.2 = 20.
+    return 100.0 * std::pow(0.04, clamped / 100.0);
+}
+
+void WdspChannel::openNoiseBlanker() noexcept
+{
+    if (m_nbOpen || m_config.direction != Direction::Receive) {
+        return;
+    }
+    // Staging buffers first: processIq() may run the moment the channel starts,
+    // and it must never be the thing that sizes them.
+    m_nbInterleaved.assign(2 * m_config.inputBlockSize, 0.0);
+    m_nbI.assign(m_config.inputBlockSize, 0.0f);
+    m_nbQ.assign(m_config.inputBlockSize, 0.0f);
+
+    // Created whether or not the operator has it switched on, so that enabling
+    // it later is a run-flag store rather than an allocation on a live channel.
+    // Times are pihpsdr's (receiver.c create_anbEXT); only the threshold is
+    // ours to move, because only the threshold has a control above the seam.
+    create_anbEXT(m_channelId,
+                  m_config.noiseBlankerEnabled ? 1 : 0,
+                  static_cast<int>(m_config.inputBlockSize),
+                  static_cast<double>(m_config.inputSampleRate),
+                  0.0001,   // tau       — signal<->zero transition time
+                  0.0001,   // hangtime  — hold at zero after the impulse
+                  0.0001,   // advtime   — blank this far ahead of it
+                  0.05,     // backtau   — averaging time for the trigger level
+                  noiseBlankerThresholdForLevel(m_config.noiseBlankerLevel));
+    m_nbOpen = true;
+    m_nbActive.store(m_config.noiseBlankerEnabled, std::memory_order_relaxed);
+}
+
+void WdspChannel::closeNoiseBlanker() noexcept
+{
+    if (!m_nbOpen) {
+        return;
+    }
+    m_nbActive.store(false, std::memory_order_relaxed);
+    destroy_anbEXT(m_channelId);
+    m_nbOpen = false;
+}
+
+bool WdspChannel::supportsAutoNotch(Mode mode) noexcept
+{
+    return mode == Mode::Lsb || mode == Mode::Usb || mode == Mode::Dsb
+        || mode == Mode::Am || mode == Mode::Sam;
+}
+
+bool WdspChannel::autoNotchActive() const noexcept
+{
+    return m_config.direction == Direction::Receive
+        && m_config.autoNotchEnabled && supportsAutoNotch(m_config.mode);
+}
+
+bool WdspChannel::setAutoNotch(bool on) noexcept
+{
+    if (m_config.direction != Direction::Receive || !beginControlOperation()) {
+        return false;
+    }
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        SetRXAANFRun(m_channelId, on && supportsAutoNotch(m_config.mode) ? 1 : 0);
+    }
+    m_config.autoNotchEnabled = on;
+    endControlOperation();
+    return true;
+}
+
+double WdspChannel::noiseReductionMaskFloorDb(int level) noexcept
+{
+    // The floor is the deepest cut the net may apply to a bin it judges to be
+    // noise. -5 dB at level 0 is a light touch; -40 dB at 100 is as hard as
+    // the mask goes. Upstream's default of -25 dB lands at level 57.
+    return -(5.0 + 0.35 * static_cast<double>(std::clamp(level, 0, 100)));
+}
+
+bool WdspChannel::noiseReductionActive() const noexcept
+{
+    return m_config.direction == Direction::Receive && m_config.noiseReductionEnabled;
+}
+
+bool WdspChannel::setNoiseReduction(bool on, int level) noexcept
+{
+    if (m_config.direction != Direction::Receive || !beginControlOperation()) {
+        return false;
+    }
+    m_config.noiseReductionEnabled = on;
+    m_config.noiseReductionLevel = std::clamp(level, 0, 100);
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        SetRXANNRMaskFloor(m_channelId,
+                           noiseReductionMaskFloorDb(m_config.noiseReductionLevel));
+        // SetRXANNRRun flushes the net's FIFO on every change of state, so
+        // switching on starts from silence rather than from the tail of the
+        // last enabled period.
+        SetRXANNRRun(m_channelId, on ? 1 : 0);
+    }
+    endControlOperation();
+    return true;
+}
+
+bool WdspChannel::setNoiseReductionModel(int slot) noexcept
+{
+    if (m_config.direction != Direction::Receive || !beginControlOperation()) {
+        return false;
+    }
+    const int wanted = std::clamp(slot, 0, noiseReductionModelCount() - 1);
+    int taken = wanted;
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        taken = SetRXANNRModel(m_channelId, wanted);
+    }
+    m_config.noiseReductionModel = taken;
+    endControlOperation();
+    return taken == wanted;
+}
+
+bool WdspChannel::setNoiseStagesAfterAgc(bool after) noexcept
+{
+    if (m_config.direction != Direction::Receive || !beginControlOperation()) {
+        return false;
+    }
+    m_config.noiseStagesAfterAgc = after;
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        SetRXAANFPosition(m_channelId, after ? 1 : 0);
+        SetRXANNRPosition(m_channelId, after ? 1 : 0);
+    }
+    endControlOperation();
+    return true;
+}
+
+double WdspChannel::squelchThresholdDbm(int level) noexcept
+{
+    return -150.0 + static_cast<double>(std::clamp(level, 0, 100));
+}
+
+double WdspChannel::fmSquelchThreshold(int level) noexcept
+{
+    return std::pow(10.0, -2.0 * static_cast<double>(std::clamp(level, 0, 100)) / 100.0);
+}
+
+bool WdspChannel::usesFmSquelch(Mode mode) noexcept
+{
+    // fmsq is triggered from the narrow FM demodulator's audio (fmd), which
+    // WBFM does not run; the broadcast demodulator gets the level gate.
+    return mode == Mode::Fm;
+}
+
+bool WdspChannel::squelchActive() const noexcept
+{
+    return m_config.direction == Direction::Receive && m_config.squelchEnabled;
+}
+
+void WdspChannel::applyRxSquelch() noexcept
+{
+    // Thresholds first, run flags second, so a gate that is about to start
+    // never evaluates a stale threshold. amsq's threshold is in the S-meter's
+    // full-scale-relative dB (see aether_wdsp.h), so the operator's dBm
+    // threshold is moved onto that scale by subtracting the meter offset.
+    SetRXAAMSQThreshold(m_channelId,
+                        squelchThresholdDbm(m_config.squelchLevel)
+                            - m_config.squelchReferenceDb);
+    SetRXAFMSQThreshold(m_channelId, fmSquelchThreshold(m_config.squelchLevel));
+    const bool on = m_config.squelchEnabled;
+    const bool fm = usesFmSquelch(m_config.mode);
+    SetRXAFMSQRun(m_channelId, on && fm ? 1 : 0);
+    SetRXAAMSQRun(m_channelId, on && !fm ? 1 : 0);
+}
+
+bool WdspChannel::setSquelch(bool on, int level) noexcept
+{
+    if (m_config.direction != Direction::Receive || !beginControlOperation()) {
+        return false;
+    }
+    m_config.squelchEnabled = on;
+    m_config.squelchLevel = std::clamp(level, 0, 100);
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        applyRxSquelch();
+    }
+    endControlOperation();
+    return true;
+}
+
+bool WdspChannel::setSquelchReferenceDb(double offsetDb) noexcept
+{
+    if (m_config.direction != Direction::Receive || !std::isfinite(offsetDb)
+        || !beginControlOperation()) {
+        return false;
+    }
+    m_config.squelchReferenceDb = offsetDb;
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        applyRxSquelch();
+    }
+    endControlOperation();
+    return true;
+}
+
+bool WdspChannel::setNoiseBlanker(bool on, int level) noexcept
+{
+    if (m_config.direction != Direction::Receive) {
+        return false;
+    }
+    if (!beginControlOperation()) {
+        return false;
+    }
+    m_config.noiseBlankerEnabled = on;
+    m_config.noiseBlankerLevel = std::clamp(level, 0, 100);
+    if (m_nbOpen) {
+        SetEXTANBThreshold(m_channelId,
+                           noiseBlankerThresholdForLevel(m_config.noiseBlankerLevel));
+        if (on) {
+            // Flush BEFORE running. Whatever the delay line holds is a fragment
+            // of the last enabled period, and on the HL2 that can be a
+            // transmit-era gap; playing it out is an audible tick at the exact
+            // moment the operator asked for less noise.
+            flush_anbEXT(m_channelId);
+        }
+        SetEXTANBRun(m_channelId, on ? 1 : 0);
+    }
+    m_nbActive.store(on && m_nbOpen, std::memory_order_relaxed);
+    endControlOperation();
+    return true;
+}
+
+void WdspChannel::setNoiseBlankerHold(bool hold) noexcept
+{
+    // No beginControlOperation(): this is called from the same thread that
+    // drives processIq() on a transmit edge, and taking the control handshake
+    // there would deadlock against a callback in flight. Both stores are
+    // atomic and the flush they schedule happens inside processIq() itself.
+    m_nbHold.store(hold, std::memory_order_relaxed);
+}
+
+void WdspChannel::open() noexcept
+{
+    const std::scoped_lock setupLock(g_setupMutex);
+    loadWisdomOnce();   // import cached FFTW wisdom so PATIENT plans don't re-measure
+    OpenChannel(m_channelId,
+                static_cast<int>(m_config.inputBlockSize),
+                static_cast<int>(m_config.dspBlockSize),
+                m_config.inputSampleRate,
+                m_config.dspSampleRate,
+                m_config.outputSampleRate,
+                m_config.direction == Direction::Receive ? kRxChannelType : kTxChannelType,
+                // Open STOPPED. Every reference client configures mode, filters
+                // and AGC after OpenChannel, and opening in state 1 means any
+                // samples arriving during that window are demodulated by a
+                // default-configured channel -- wrong mode, wrong passband, AGC
+                // wide open. SetChannelState below starts it once it is set up.
+                0,
+                m_config.muteDelayUpSec, m_config.muteSlewUpSec,
+                m_config.muteDelayDownSec, m_config.muteSlewDownSec,
+                m_config.blockForOutput ? 1 : 0);
+    if (m_config.direction == Direction::Receive) {
+        SetRXAMode(m_channelId, wdspMode(m_config.mode));
+        // Dual-mono out, as both reference clients set at open. Left without
+        // this, the panel's copy=0 default put I on the left and Q on the
+        // right, so a mono noise stage that zeroes Q (ANF, NNR) silenced the
+        // right speaker whenever nothing downstream rebuilt the pair.
+        SetRXAPanelBinaural(m_channelId, 0);
+        SetRXABandpassFreqs(m_channelId, m_config.filterLowHz, m_config.filterHighHz);
+        RXANBPSetFreqs(m_channelId, m_config.filterLowHz, m_config.filterHighHz);
+        applyRxAgc(m_channelId, m_config.agcMode, m_config.maximumAgcGainDb,
+                   m_config.agcSlopeDb, m_config.agcFixedGainDb);
+        // Filter length / phase mode. RXASetNC internally stops and restarts
+        // the channel (SetChannelState 0 then restore), so it is control-path
+        // work — safe here inside open(), never from processIq().
+        RXASetNC(m_channelId, m_config.filterTaps);
+        RXASetMP(m_channelId, m_config.minimumPhase ? 1 : 0);
+        // Authorized ArtemisSDR-Next AnfSettings defaults, using WDSP's own
+        // adaptive algorithm. Position 0 is after demodulation, before AGC.
+        // Configure once: SetRXAANFVals flushes the learned filter every call.
+        SetRXAANFVals(m_channelId, 64, 16, 1.0e-4, 1.0e-7);
+        const int stagePosition = m_config.noiseStagesAfterAgc ? 1 : 0;
+        SetRXAANFPosition(m_channelId, stagePosition);
+        SetRXAANFRun(m_channelId, autoNotchActive() ? 1 : 0);
+        // NNR: placement, model and floor BEFORE run, so the first frame the
+        // net sees is already the configured one rather than a default it
+        // then has to be flushed out of.
+        SetRXANNRPosition(m_channelId, stagePosition);
+        m_config.noiseReductionModel = SetRXANNRModel(
+            m_channelId,
+            std::clamp(m_config.noiseReductionModel, 0, noiseReductionModelCount() - 1));
+        SetRXANNRMaskFloor(m_channelId,
+                           noiseReductionMaskFloorDb(m_config.noiseReductionLevel));
+        SetRXANNRRun(m_channelId, noiseReductionActive() ? 1 : 0);
+        // Squelch thresholds and the mode-selected gate, from Config, so a
+        // rebuilt chain comes back gated exactly as the operator left it.
+        applyRxSquelch();
+    } else {
+        SetTXAMode(m_channelId, wdspMode(m_config.mode));
+        SetTXABandpassFreqs(m_channelId, m_config.filterLowHz, m_config.filterHighHz);
+        SetTXAAMCarrierLevel(m_channelId, m_config.txAmCarrierLevel);
+        SetTXAFMDeviation(m_channelId, m_config.txFmDeviationHz);
+        SetTXACTCSSRun(m_channelId, m_config.txCtcssEnabled ? 1 : 0);
+        SetTXACFIRRun(m_channelId, m_config.txCfirEnabled ? 1 : 0);
+        SetTXAEQRun(m_channelId, m_config.txEqualizerEnabled ? 1 : 0);
+        SetTXACFCOMPRun(m_channelId, m_config.txCfcEnabled ? 1 : 0);
+        SetTXAPanelGain1(m_channelId, m_config.txPanelGain);
+        SetTXAALCSt(m_channelId, m_config.txAlcEnabled ? 1 : 0);
+        SetTXAALCDecay(m_channelId, m_config.txAlcDecayMs);
+        SetTXAALCMaxGain(m_channelId, m_config.txAlcMaximumGainDb);
+        SetTXALevelerSt(m_channelId, m_config.txLevelerEnabled ? 1 : 0);
+        SetTXALevelerDecay(m_channelId, m_config.txLevelerDecayMs);
+        SetTXALevelerTop(m_channelId, m_config.txLevelerMaximumGainDb);
+        SetTXACompressorRun(m_channelId, m_config.txCompressorEnabled ? 1 : 0);
+        SetTXACompressorGain(m_channelId, m_config.txCompressorGainDb);
+    }
+    // Cache what this open measured, right now, while we still hold the setup
+    // lock -- a kill or a crash before exit must not throw the measurement away.
+    // Bounded planner => rushed plans => do not publish them. See
+    // plannerTimeLimitSeconds(): this cache is shared with the running app, so
+    // a test run that exported would degrade the operator's next connect.
+    if (!plannerIsBounded()) {
+        exportWisdomNow();
+        armWisdomExportOnce();   // and again at exit, for later setMode/setFilter plans
+    }
+    // Before the channel starts, so the first block through processIq() finds
+    // its staging buffers sized and the stage already created.
+    openNoiseBlanker();
+    // Fully configured -- now run. dmode 0: nothing to flush on the way up.
+    SetChannelState(m_channelId, 1, 0);
+    m_open = true;
+}
+
+void WdspChannel::close() noexcept
+{
+    if (!m_open) {
+        return;
+    }
+    const std::scoped_lock setupLock(g_setupMutex);
+    // Stop and FLUSH before teardown (dmode 1 blocks until the channel has
+    // drained, bounded by WDSP's own 100 ms timeout). CloseChannel on a running
+    // channel frees buffers out from under the mute ramp and skips the flush
+    // entirely, which is both a click on the way out and a race.
+    SetChannelState(m_channelId, 0, 1);
+    CloseChannel(m_channelId);
+    // After the channel has stopped and drained: while it is still running a
+    // callback can be inside processIq(), and destroying the stage under one
+    // frees the delay line out from under xanb().
+    closeNoiseBlanker();
+    m_open = false;
+}
+
+bool WdspChannel::beginControlOperation() noexcept
+{
+    bool expected = false;
+    if (!m_controlOperation.compare_exchange_strong(expected, true,
+                                                    std::memory_order_seq_cst)) {
+        return false;
+    }
+    if (m_callbacksInFlight.load(std::memory_order_seq_cst) != 0) {
+        m_controlOperation.store(false, std::memory_order_seq_cst);
+        return false;
+    }
+    return true;
+}
+
+void WdspChannel::endControlOperation() noexcept
+{
+    m_controlOperation.store(false, std::memory_order_seq_cst);
+}

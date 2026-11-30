@@ -1,0 +1,244 @@
+#pragma once
+
+#include "PersistentDialog.h"
+
+#include <QHash>
+#include <QVector>
+#include <array>
+#include <functional>
+
+class QLabel;
+class QLineEdit;
+class QGroupBox;
+class QProgressBar;
+class QPushButton;
+class QComboBox;
+class QCheckBox;
+class QSpinBox;
+class QVBoxLayout;
+class QTableWidget;
+class QStackedWidget;
+class QTreeWidget;
+class QTreeWidgetItem;
+
+namespace AetherSDR {
+
+class RadioModel;
+class AudioEngine;
+class FirmwareUploader;
+class FirmwareStager;
+class TgxlConnection;
+class PgxlConnection;
+class AntennaGeniusModel;
+class KiwiSdrManager;
+class AcomConnection;
+class SpeConnection;
+class VkampConnection;
+class Lp500Connection;
+
+// Radio Setup dialog — searchable, category-based configuration window.
+class RadioSetupDialog : public PersistentDialog {
+    Q_OBJECT
+
+public:
+    explicit RadioSetupDialog(RadioModel* model, AudioEngine* audio = nullptr,
+                              TgxlConnection* tgxl = nullptr,
+                              PgxlConnection* pgxl = nullptr,
+                              AntennaGeniusModel* ag = nullptr,
+                              KiwiSdrManager* kiwiSdrManager = nullptr,
+                              AcomConnection* acom = nullptr,
+                              SpeConnection* spe = nullptr,
+                              VkampConnection* vkamp = nullptr,
+                              Lp500Connection* lp500 = nullptr,
+                              QWidget* parent = nullptr);
+    void selectTab(const QString& tabName);
+    // Like selectTab("Serial & Controllers"), but also scrolls the page so
+    // the FlexControl Tuning Knob group is actually in view instead of just
+    // landing at the top of a long, scroll-wrapped page (#4940 follow-up —
+    // PR #5157 review).
+    void revealFlexControlSettings();
+    void refreshFlexControlButtonActions();
+    void setFlexControlConnectionStatus(bool connected, const QString& port = {});
+
+signals:
+    void txBandSettingsRequested();
+    void serialSettingsChanged();
+    // Fired when the user toggles SliceLetterDisplay mode in the Themes
+    // tab so MainWindow can push a refresh through all slice-letter
+    // widgets (the AppSettings value is what's actually consulted at
+    // paint time — this signal is just the redraw trigger).
+    void sliceLetterDisplayModeChanged();
+    // Fired when the user toggles the agent automation bridge in the
+    // Network tab. MainWindow starts/stops the in-app bridge that MCP
+    // clients (AI coding assistants) connect to. The AppSettings value
+    // AutomationBridgeEnabled is persisted by the dialog before the
+    // signal fires, so it survives restart.
+    void automationBridgeToggled(bool enabled);
+    // Fired when the user rotates (or first-generates) the bridge access
+    // token. MainWindow persists it and pushes it to the running bridge so
+    // the rotation takes effect immediately.
+    void automationBridgeTokenRotated(const QString& token);
+    // Fired when the user changes the "Allow TX via MCP" toggle (after the
+    // one-time confirmation dialog). MainWindow persists it and pushes it to
+    // the running bridge; accepted TX actions arm the force-unkey watchdog.
+    void automationBridgeTxAllowedChanged(bool allowed);
+    // Fired when the user toggles "Observe only" in the Network tab. MainWindow
+    // persists it and pushes it to the running bridge, which then refuses every
+    // mutating verb (#4188 area 6) — MCP clients can read but not drive.
+    void automationBridgeReadOnlyChanged(bool readOnly);
+    // Fired when the user changes the VK3AMP hardware variant (600W/1000W/
+    // 2000W) in the Peripherals tab. The selection is persisted to
+    // PeripheralSettings before this fires; MainWindow re-reads it and
+    // pushes the new scale into VkampApplet::setVariant().
+    void vkampVariantChanged();
+
+protected:
+    void closeEvent(QCloseEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+
+private:
+    QWidget* buildRadioTab();
+    QWidget* buildNetworkTab();
+    QGroupBox* buildIpConfigGroup();
+    QWidget* buildGpsTab();
+    QWidget* buildTxTab();
+    QWidget* buildPhoneCwTab();
+    QWidget* buildRxTab();
+    // Manual frequency calibration, for families where correcting the radio's
+    // oscillator error is the CLIENT's job (RadioCapabilities::
+    // hostFrequencyCalibration — the HL2 today). A Flex calibrates itself and
+    // keeps its own Frequency Offset group on the Receive page.
+    QWidget* buildCalibrationTab();
+    QWidget* buildPowerCalibrationTab();
+    QWidget* buildPureSignalTab();
+    QWidget* buildAudioTab();
+    QWidget* buildFiltersTab();
+    QWidget* buildXvtrTab();
+    QWidget* buildAntennaNamesTab();
+    QWidget* buildApdTab();
+    void     refreshApdSamplerCombo(const QString& txAnt);
+    QWidget* buildUsbCablesTab();
+    QWidget* buildPeripheralsTab();
+    QWidget* buildUiEnhancementsTab();
+    // Phase 2 of GHSA-wfx7-w6p8-4jr2 (#2951) — Pinned Certificates list
+    // (host, sha256 fingerprint, pinned date) with per-row Forget and a
+    // Forget All button. Backed by WanCertCache in WanConnection.cpp.
+    QWidget* buildSmartLinkTab();
+    // QRZ.com account for callsign lookups (CW decoder contact card +
+    // View → Callsign Lookup).  Username in AppSettings, password in the
+    // OS keychain, lookups cached 7 days by CallsignLookupService.
+    QWidget* buildQrzTab();
+
+public:
+    // Public so MainWindow can refresh the table from outside this
+    // dialog when an accept-after-mismatch flow rewrites the pin
+    // cache. No-op if the SmartLink tab hasn't been built yet
+    // (m_pinnedCertsTable == nullptr).
+    void     refreshPinnedCertsTable();
+
+private:
+#ifdef HAVE_SERIALPORT
+    QWidget* buildSerialTab();
+#endif
+
+    // SmartLink Pinned Certs UI handle (#2951). Forward-declared at
+    // file scope above; full type comes from <QTableWidget> in the cpp.
+    QTableWidget* m_pinnedCertsTable{nullptr};
+
+    RadioModel*  m_model;
+    AudioEngine* m_audio{nullptr};
+    TgxlConnection*    m_tgxl{nullptr};
+    PgxlConnection*    m_pgxl{nullptr};
+    AntennaGeniusModel* m_ag{nullptr};
+    KiwiSdrManager* m_kiwiSdrManager{nullptr};
+    AcomConnection* m_acom{nullptr};
+    SpeConnection* m_spe{nullptr};
+    VkampConnection* m_vkamp{nullptr};
+    Lp500Connection* m_lp500{nullptr};
+    QTreeWidget* m_navigation{nullptr};
+    QStackedWidget* m_pages{nullptr};
+    QLabel* m_pageTitle{nullptr};
+    QHash<QString, int> m_pageIndexes;
+    QHash<int, QTreeWidgetItem*> m_pageItems;
+    // First visible navigation match for the current search text (#4183).
+    // Stashed by the search filter and committed on Enter, so typing highlights
+    // the match without eagerly building deferred, hardware-probing pages.
+    QTreeWidgetItem* m_searchFirstMatch{nullptr};
+    QHash<QString, QComboBox*> m_flexControlActionCombos;
+    QHash<QString, QString> m_flexControlActionDefaults;
+    QLabel* m_flexControlStatusLabel{nullptr};
+    QGroupBox* m_flexControlGroup{nullptr};
+    QPushButton* m_flexControlDetectButton{nullptr};
+    QPushButton* m_flexControlCloseButton{nullptr};
+    QCheckBox* m_flexControlInvertCheck{nullptr};
+#ifdef HAVE_HIDAPI
+    std::array<QComboBox*, 4> m_hidEncoderActionCombos{};
+    std::array<QComboBox*, 4> m_hidEncoderPushActionCombos{};
+    std::array<QComboBox*, 8> m_hidKeyActionCombos{};
+    std::array<QComboBox*, 3> m_tmate2EncoderActionCombos{};
+    std::array<QComboBox*, 3> m_tmate2EncoderPushActionCombos{};
+    std::array<QComboBox*, 6> m_tmate2KeyActionCombos{};
+    // TMate 2 backlight spinboxes (RX RGB, TX RGB) and timing controls.
+    std::array<QSpinBox*, 6>  m_tmate2BacklightSpins{};
+    QSpinBox* m_tmate2OverlayDurationSpin{nullptr};
+    QSpinBox* m_tmate2UserInteractionTimeoutSpin{nullptr};
+#endif
+
+    // Radio tab fields
+    QLabel* m_serialLabel{nullptr};
+    QLabel* m_hwVersionLabel{nullptr};
+    QLabel* m_regionLabel{nullptr};
+    QLabel* m_optionsLabel{nullptr};
+    QLabel* m_remoteOnLabel{nullptr};
+    QLabel* m_modelLabel{nullptr};
+    QLineEdit* m_nicknameEdit{nullptr};
+    QLineEdit* m_callsignEdit{nullptr};
+    QPushButton* m_remoteOnBtn{nullptr};
+
+    // License Info
+    QLabel* m_licSubscriptionLabel{nullptr};
+    QLabel* m_licExpirationLabel{nullptr};
+    QLabel* m_licRadioIdLabel{nullptr};
+    QLabel* m_licMaxVersionLabel{nullptr};
+
+    // Firmware update
+    QLabel*       m_fwStatusLabel{nullptr};
+    QProgressBar* m_fwProgress{nullptr};
+    QPushButton*  m_fwUploadBtn{nullptr};
+    QString       m_fwFilePath;
+    FirmwareUploader* m_uploader{nullptr};
+    FirmwareStager*   m_stager{nullptr};
+
+    // Lazy page construction — deferred builders keyed by page index (#1776)
+    QHash<int, std::function<QWidget*()>> m_deferredBuilders;
+    void buildDeferredTab(int index);
+    // Every page's builder, kept after the build so a family-sensitive page
+    // (Receive, Power Calibration: their groups and labels are chosen by the
+    // connected radio's family at build time) can be torn down and rebuilt
+    // when a different family connects. The dialog is a persistent
+    // singleton, so without this a Receive page built during a SunSDR
+    // session keeps the SunSDR's S-meter group into the ANAN session.
+    QHash<int, std::function<QWidget*()>> m_pageBuilders;
+    QHash<int, QString> m_pageBuiltFamily;
+    void rebuildFamilyPagesIfNeeded();
+
+    // External APD page (visible only when the radio reports apd configurable=1)
+    int                       m_apdPageIndex{-1};
+    int                       m_calibrationPageIndex{-1};
+    // Re-seeds the Calibration page from the LIVE backend value. The page is
+    // built once per process (buildDeferredTab erases the builder) and the
+    // dialog is a showOrRaisePersistent singleton, so without this the spinbox
+    // keeps whatever it read at first build — and the next Trim press would
+    // commit that stale number to whichever radio is connected now.
+    std::function<void()>     m_calibrationReseed;
+    QHash<QString, QComboBox*> m_apdSamplerCombos;
+
+    // Peripherals tab — savers run on dialog close to persist field edits
+    // that the user did not commit via the row's Connect/Disconnect button.
+    // Currently only used to honour "user cleared IP and closed dialog"
+    // → wipe the saved manual IP/port. New-IP edits still require an
+    // explicit Connect click so an unfinished value cannot leak in.
+    QVector<std::function<void()>> m_peripheralRowSavers;
+};
+
+} // namespace AetherSDR

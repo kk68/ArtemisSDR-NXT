@@ -1,0 +1,79 @@
+name: Bug Report
+description: Something isn't working right
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Thanks for helping improve ArtemisSDR-NXT
+
+        The quickest way to a good report is the built-in tool:
+        **Help → File an Issue**. It fills in your system details for you.
+
+        Please attach the log file from the session where the problem happened
+        (Help → Support & Diagnostics shows where logs are), or a support bundle.
+
+        ArtemisSDR-NXT is based on AetherSDR but is a separate build. Report
+        ArtemisSDR-NXT problems here, not to the AetherSDR project.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the problem. Screenshots and log excerpts are welcome.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: false
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Connect to the radio
+        2. Select ...
+        3. Click ...
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: ArtemisSDR-NXT version
+      description: "Shown in Help → About (e.g. 1.0.0)"
+      placeholder: "1.0.0"
+    validations:
+      required: true
+
+  - type: input
+    id: radio
+    attributes:
+      label: Radio model & firmware
+      placeholder: "SunSDR2 DX / ANAN-7000DLE / Hermes-Lite 2 / FLEX-6600 v4.1.5"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - Linux
+        - macOS
+    validations:
+      required: true
+
+  - type: input
+    id: os_details
+    attributes:
+      label: OS version
+      placeholder: "e.g. Windows 11 24H2 Pro"
+    validations:
+      required: true

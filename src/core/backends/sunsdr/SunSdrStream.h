@@ -1,0 +1,90 @@
+#pragma once
+
+#include "SunSdrProtocol.h"
+
+#include <QHostAddress>
+#include <QElapsedTimer>
+#include <QObject>
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <span>
+#include <thread>
+
+class QUdpSocket;
+
+namespace AetherSDR::sunsdr {
+
+class SunSdrStream final : public QObject {
+    Q_OBJECT
+public:
+    using FrameHandler = std::function<void(const IqDatagram&)>;
+    using TelemetryHandler = std::function<void(std::span<const std::uint8_t>)>;
+
+    explicit SunSdrStream(QObject* parent = nullptr);
+    ~SunSdrStream() override;
+
+    bool open(const QHostAddress& radio, FrameHandler handler,
+              quint16 localPort = kStreamPort,
+              quint16 sourcePort = kStreamPort,
+              TelemetryHandler telemetryHandler = {});
+    void startIdleTraffic();
+    void stopIdleTraffic();
+    bool sendTxDatagram(std::span<const std::uint8_t> datagram);
+    void close();
+    [[nodiscard]] quint16 localPort() const noexcept;
+    [[nodiscard]] qintptr socketDescriptor() const noexcept;
+    [[nodiscard]] quint32 radioIpv4() const noexcept;
+    [[nodiscard]] quint16 radioStreamPort() const noexcept;
+    [[nodiscard]] std::uint64_t acceptedPackets() const noexcept;
+    [[nodiscard]] std::uint64_t rejectedPackets() const noexcept;
+    [[nodiscard]] std::uint64_t missingPackets() const noexcept;
+    // Per physical receiver (0 = RX1, 1 = RX2); the total above is their sum.
+    [[nodiscard]] std::uint64_t missingPackets(int receiver) const noexcept;
+    // IQ datagrams per physical receiver and 0x1F telemetry frames, so a rate
+    // measurement is not polluted by the telemetry share of acceptedPackets().
+    [[nodiscard]] std::uint64_t iqPackets(int receiver) const noexcept;
+    [[nodiscard]] std::uint64_t telemetryPackets() const noexcept;
+    // Largest single sequence gap seen since the previous call, then cleared.
+    // Read on the stream thread (the frame handler runs there).
+    [[nodiscard]] std::uint32_t takeLargestGap() noexcept;
+    [[nodiscard]] std::uint64_t idlePacketsSent() const noexcept;
+    // Kernel receive buffer actually granted at open (bytes), 0 if unknown.
+    [[nodiscard]] int receiveBufferBytes() const noexcept;
+    // Forget the last sequence numbers before the next datagram. Callable from
+    // any thread; used when RX resumes after the hardware stream was handed
+    // to TX, so the restart is not counted as loss.
+    void requestSequenceResync() noexcept;
+
+private slots:
+    void onReadyRead();
+
+private:
+    void runIdlePacer(std::stop_token stop, qintptr descriptor) noexcept;
+
+    QUdpSocket* m_socket = nullptr;
+    // RX-idle stream: sent from its own steadily scheduled thread, never from
+    // this object's thread, which blocks inside WDSP for every audio block.
+    std::jthread m_idleThread;
+    QHostAddress m_radio;
+    quint16 m_sourcePort = kStreamPort;
+    FrameHandler m_handler;
+    TelemetryHandler m_telemetryHandler;
+    std::array<std::optional<std::uint16_t>, 2> m_lastSequence{};
+    std::array<std::uint64_t, 2> m_missingPerReceiver{};
+    std::array<std::uint64_t, 2> m_iqPerReceiver{};
+    std::uint64_t m_telemetry = 0;
+    std::atomic<bool> m_resyncRequested{false};
+    std::uint32_t m_largestGap = 0;
+    int m_receiveBufferBytes = 0;
+    std::uint64_t m_accepted = 0;
+    std::uint64_t m_rejected = 0;
+    std::uint64_t m_missing = 0;
+    std::atomic<std::uint64_t> m_idleSent{0};
+    std::atomic<std::uint64_t> m_idleLate{0};
+};
+
+} // namespace AetherSDR::sunsdr

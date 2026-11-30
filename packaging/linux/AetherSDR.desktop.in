@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=ArtemisSDR-NXT
+Comment=SDR client for SunSDR2, ANAN, Hermes-Lite 2 and FlexRadio (based on AetherSDR)
+Exec=@AETHERSDR_OUTPUT_BINARY_NAME@
+Icon=aethersdr
+Type=Application
+Categories=HamRadio;Audio;Utility;AudioVideo;
+Keywords=SDR;Hamradio;Radio;Amateur;
+Terminal=false
+StartupWMClass=AetherSDR

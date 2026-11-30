@@ -1,0 +1,19 @@
+ONNX Runtime 1.27.0
+===================
+
+Shipped files: onnxruntime.dll, onnxruntime_providers_shared.dll
+(file version 1.27.20260615.4.8f0278c), unmodified Microsoft release binaries
+for win-x64.
+
+Notice, copied verbatim from the headers of the same release
+(third_party/onnxruntime/include/onnxruntime_c_api.h):
+
+  // Copyright (c) Microsoft Corporation. All rights reserved.
+  // Licensed under the MIT License.
+
+License: MIT
+Source:  https://github.com/microsoft/onnxruntime (release v1.27.0)
+
+Full texts: ONNXRuntime-LICENSE.txt and ONNXRuntime-ThirdPartyNotices.txt,
+taken unmodified from Microsoft's official NuGet package
+Microsoft.ML.OnnxRuntime 1.27.0 (nuget.org) on 2026-11-30.

@@ -1,0 +1,1016 @@
+#include "PhoneCwApplet.h"
+#include "GuardedSlider.h"
+#include "VoiceModeGate.h"   // isCwMode() — one CW-mode list, not thirteen
+#include "ComboStyle.h"
+#include "HGauge.h"
+#include "models/TransmitModel.h"
+#include "Theme.h"
+#include "core/AppSettings.h"
+
+#include <QPushButton>
+#include <QLabel>
+#include <QLineEdit>
+#include <QIntValidator>
+#include <QSlider>
+#include <QComboBox>
+#include <QStackedWidget>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QSignalBlocker>
+#include <QTimer>
+#include <QPainter>
+#include <QDir>
+#include <QStandardPaths>
+#include "core/ThemeManager.h"
+
+namespace AetherSDR {
+
+// ── Triangle button (same as RxApplet) ──────────────────────────────────────
+
+class CwTriBtn : public QPushButton {
+public:
+    enum Dir { Left, Right };
+    explicit CwTriBtn(Dir dir, QWidget* parent = nullptr)
+        : QPushButton(parent), m_dir(dir)
+    {
+        setFlat(false);
+        setFixedSize(22, 22);
+        AetherSDR::ThemeManager::instance().applyStyleSheet(this, "QPushButton { background: {{color.background.1}}; border: 1px solid {{color.background.1}}; "
+            "border-radius: 3px; padding: 0; margin: 0; min-width: 0; min-height: 0; }"
+            "QPushButton:hover { background: {{color.background.1}}; }"
+            "QPushButton:pressed { background: {{color.accent}}; }");
+    }
+protected:
+    void paintEvent(QPaintEvent* ev) override {
+        QPushButton::paintEvent(ev);
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setBrush(isDown() ? QColor(0, 0, 0) : QColor(0xc8, 0xd8, 0xe8));
+        p.setPen(Qt::NoPen);
+        const int cx = width() / 2, cy = height() / 2;
+        QPolygon tri;
+        if (m_dir == Left)
+            tri << QPoint(cx - 5, cy) << QPoint(cx + 4, cy - 5) << QPoint(cx + 4, cy + 5);
+        else
+            tri << QPoint(cx + 5, cy) << QPoint(cx - 4, cy - 5) << QPoint(cx - 4, cy + 5);
+        p.drawPolygon(tri);
+    }
+private:
+    Dir m_dir;
+};
+
+
+
+// ── Style constants ──────────────────────────────────────────────────────────
+
+static const QString kBlueActive =
+    "QPushButton:checked { background-color: #0070c0; color: #ffffff; "
+    "border: 1px solid #0090e0; }";
+
+static const QString kGreenActive =
+    "QPushButton:checked { background-color: #006040; color: #00ff88; "
+    "border: 1px solid #00a060; }";
+
+static constexpr const char* kButtonBase =
+    "QPushButton { background: #1a3a5a; border: 1px solid #205070; "
+    "border-radius: 3px; color: #c8d8e8; font-size: 10px; font-weight: bold; }"
+    "QPushButton:hover { background: #204060; }";
+
+static const QString kStepBtnStyle =
+    "QPushButton { background-color: #1a2a3a; color: #c8d8e8; "
+    "border: 1px solid #205070; border-radius: 2px; font-size: 11px; "
+    "font-weight: bold; padding: 0px; }";
+
+static constexpr const char* kLabelStyle =
+    "QLabel { color: #c8d8e8; font-size: 10px; }";
+
+static constexpr const char* kDimLabelStyle =
+    "QLabel { color: #8090a0; font-size: 10px; }";
+
+static constexpr const char* kInsetEditStyle =
+    "QLineEdit { font-size: 10px; background: #0a0a18; border: 1px solid #1e2e3e; "
+    "border-radius: 3px; padding: 1px 2px; color: #c8d8e8; }"
+    "QLineEdit:focus { border: 1px solid #00b4d8; }";
+
+static constexpr float kAlcGaugeFloorDbfs = -20.0f;
+static constexpr float kLevelGaugeFloorDbfs = -40.0f;
+
+// Mouse-over readout formatter for the ALC gauges — one decimal of dBFS so a
+// transmitting operator can read the exact SSB-peak level off the bar rather
+// than eyeballing it against the -20…0 scale. (#3936)
+static HGauge::HoverValueFormatter alcHoverFormatter()
+{
+    return [](float v) {
+        return QStringLiteral("%1 dBFS").arg(QString::number(v, 'f', 1));
+    };
+}
+
+
+// ── PhoneCwApplet ────────────────────────────────────────────────────────────
+
+PhoneCwApplet::PhoneCwApplet(QWidget* parent)
+    : QWidget(parent)
+{
+    theme::setContainer(this, QStringLiteral("applet/digi"));
+    hide();
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+
+    auto* outer = new QVBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+
+    // Stacked widget holding Phone (index 0) and CW (index 1) panels
+    m_stack = new QStackedWidget;
+    buildPhonePanel();
+    buildCwPanel();
+    m_stack->addWidget(m_phonePanel);
+    m_stack->addWidget(m_cwPanel);
+    m_stack->setCurrentIndex(0);  // Phone by default
+
+    outer->addWidget(m_stack);
+}
+
+// ── Phone sub-panel (existing P/CW controls) ────────────────────────────────
+
+void PhoneCwApplet::setSelectableMicInputs(bool selectable)
+{
+    m_selectableMicInputs = selectable;
+    if (!m_micSourceCombo)
+        return;
+    // Rebuild rather than disable: a greyed-out MIC entry still reads as "this
+    // radio has a mic input we could use", which is exactly the wrong thing to
+    // tell someone whose transmission is silent because the radio is listening
+    // to its network port. PC is the only source we can actually feed.
+    const QString wanted = selectable ? m_micSourceCombo->currentText()
+                                      : QStringLiteral("PC");
+    const QStringList items = selectable
+        ? QStringList{"MIC", "BAL", "LINE", "ACC", "PC"}
+        : QStringList{"PC"};
+    QStringList existing;
+    for (int i = 0; i < m_micSourceCombo->count(); ++i)
+        existing << m_micSourceCombo->itemText(i);
+    // The list is rebuilt only when it differs (capabilitiesChanged fires on
+    // every edge); the ownership repaint at the end always runs, because the
+    // flag decides whose number the MIC slider shows.
+    if (existing != items) {
+        const bool wasUpdating = m_updatingFromModel;
+        m_updatingFromModel = true;   // rebuilding must not look like an operator choice
+        m_micSourceCombo->clear();
+        m_micSourceCombo->addItems(items);
+        const int idx = m_micSourceCombo->findText(wanted);
+        m_micSourceCombo->setCurrentIndex(idx >= 0 ? idx : 0);
+        m_updatingFromModel = wasUpdating;
+    }
+
+    // On a radio with one possible source, SAY so rather than presenting a
+    // one-entry dropdown that looks broken.
+    // TELL THE MODEL. Rebuilding the combo deliberately suppresses the
+    // operator-intent path, which left TransmitModel still reporting "MIC"
+    // while the screen showed PC — and radiocert reads the model, so it warned
+    // that transmit audio capture was not running on a radio where that is
+    // simply not how audio gets there.
+    if (!selectable && m_model) {
+        m_model->applyMicSelectionState(QStringLiteral("PC"));
+    }
+
+    m_micSourceCombo->setEnabled(selectable);
+    m_micSourceCombo->setToolTip(
+        selectable ? QString()
+                   : QStringLiteral(
+                         "This radio takes transmit audio from this computer. "
+                         "Its own input selection is made on the radio."));
+
+    // Repaint from the model now that ownership is settled. On connect the
+    // host TX profile is applied (mic level included) BEFORE the capability
+    // edge that says the inputs are not selectable, so the sync at that
+    // moment showed the client PcMicGain; the backend's first status then
+    // matched the model exactly and nothing repainted. The operator saw the
+    // profile name with the wrong MIC number until they re-loaded it.
+    if (m_model)
+        syncPhoneFromModel();
+}
+
+void PhoneCwApplet::setMicLevelMeterState(MicMeterSessionState session,
+                                          bool available)
+{
+    const bool stateChanged = session != m_micLevelMeterSession
+                              || available != m_micLevelMeterAvailable;
+    m_micLevelMeterSession = session;
+    m_micLevelMeterAvailable = available;
+    if (!m_levelGauge) {
+        return;
+    }
+
+    const bool connected = session == MicMeterSessionState::Connected;
+
+    // A meter reading belongs to one radio session. MeterModel::clear()
+    // resets its cached values on disconnect but emits no mic-meter update, so
+    // explicitly discard the prior radio's fill and peak at the lifecycle
+    // boundary. An unsupported connected radio gets the same reset before the
+    // gauge is hidden. Reset only on a state edge: repeated capability
+    // publications while disconnected must not erase live PC-mic telemetry.
+    if (stateChanged && (!connected || !available)) {
+        resetLevelMeter();
+    }
+    m_levelGauge->setVisible(!connected || available);
+}
+
+void PhoneCwApplet::setDaxVisible(bool visible)
+{
+    if (!m_daxBtn)
+        return;
+    m_daxBtn->setVisible(visible);
+    if (!visible) {
+        const QSignalBlocker blocker(m_daxBtn);
+        m_daxBtn->setChecked(false);
+    }
+}
+
+void PhoneCwApplet::buildPhonePanel()
+{
+    m_phonePanel = new QWidget;
+    auto* vbox = new QVBoxLayout(m_phonePanel);
+    vbox->setContentsMargins(4, 2, 4, 2);
+    vbox->setSpacing(2);
+
+    // ── Level gauge (mic peak, dBFS: -40 to +10) ────────────────────────
+    m_levelGauge = new HGauge(kLevelGaugeFloorDbfs, 10.0f, 0.0f, "Level", "dB",
+        {{-40, "-40dB"}, {-30, "-30"}, {-20, "-20"}, {-10, "-10"}, {0, "0"}, {5, "+5"}, {10, "+10"}},
+        nullptr, -10.0f);
+    m_levelGauge->setObjectName(QStringLiteral("phoneMicLevelGauge"));
+    resetLevelMeter();
+    m_levelGauge->setAccessibleName("Microphone level gauge");
+    m_levelGauge->setAccessibleDescription("Microphone input level in dBFS");
+    // Mouse-over readout: exact mic peak in dB. (#3936)
+    m_levelGauge->setHoverValueFormatter([](float v) {
+        return QStringLiteral("%1 dB").arg(QString::number(v, 'f', 1));
+    });
+    m_levelGauge->setHoverValuePopupEnabled(true);
+    vbox->addWidget(m_levelGauge);
+
+    // ── Compression gauge (dB: -25 to 0, fills right-to-left) ───────────
+    m_compGauge = new HGauge(-25.0f, 0.0f, 1.0f, "Compression", "",
+        {{-25, "-25dB"}, {-20, "-20"}, {-15, "-15"}, {-10, "-10"}, {-5, "-5"}, {0, "0"}});
+    m_compGauge->setReversed(true);
+    m_compGauge->setAccessibleName("Compression gauge");
+    m_compGauge->setAccessibleDescription("Speech compression amount in dB");
+    // Mouse-over readout: the gauge stores compression as a negative offset
+    // (-25…0); report it as a positive "amount of compression" in dB. (#3936)
+    m_compGauge->setHoverValueFormatter([](float v) {
+        return QStringLiteral("%1 dB").arg(QString::number(-v, 'f', 1));
+    });
+    m_compGauge->setHoverValuePopupEnabled(true);
+    vbox->addWidget(m_compGauge);
+
+    // ── ALC gauge (post-SW-ALC SSB-peak, dBFS) ──────────────────────────
+    // Mirrored in m_cwPanel; both gauges read from MeterModel::swAlcChanged
+    // so SSB operators watching mic gain see the same indicator CW
+    // operators use to verify clean keying envelope shape.
+    m_alcGaugePhone = new HGauge(kAlcGaugeFloorDbfs, 0.0f, -3.0f, "ALC", "dBFS",
+        {{-20, "-20"}, {-15, "-15"}, {-10, "-10"}, {-5, "-5"}, {0, "0"}});
+    m_alcGaugePhone->setFillFromRight(true);  // empty at -20, fills leftward toward 0
+    m_alcGaugePhone->setValueImmediate(kAlcGaugeFloorDbfs);
+    m_alcGaugePhone->setAccessibleName("ALC gauge (Phone)");
+    m_alcGaugePhone->setAccessibleDescription("Automatic level control — post-software-ALC SSB peak (dBFS)");
+    m_alcGaugePhone->setHoverValueFormatter(alcHoverFormatter());
+    m_alcGaugePhone->setHoverValuePopupEnabled(true);
+    vbox->addWidget(m_alcGaugePhone);
+    vbox->addSpacing(4);
+
+    // ── Mic profile dropdown ─────────────────────────────────────────────
+    m_micProfileCombo = new GuardedComboBox;
+    m_micProfileCombo->setFixedHeight(22);
+    m_micProfileCombo->setAccessibleName("Microphone profile");
+    m_micProfileCombo->setAccessibleDescription("Select microphone processing profile");
+    AetherSDR::applyComboStyle(m_micProfileCombo);
+    connect(m_micProfileCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, [this](int) {
+        if (!m_updatingFromModel && m_model) {
+            QString name = m_micProfileCombo->currentText();
+            if (!name.isEmpty())
+                m_model->loadMicProfile(name);
+        }
+    });
+    vbox->addWidget(m_micProfileCombo);
+
+    // ── Mic source + level slider + +ACC ─────────────────────────────────
+    {
+        auto* row = new QHBoxLayout;
+        row->setSpacing(4);
+
+        m_micSourceCombo = new GuardedComboBox;
+        m_micSourceCombo->setFixedWidth(55);
+        m_micSourceCombo->setFixedHeight(22);
+        m_micSourceCombo->setAccessibleName("Microphone source");
+        m_micSourceCombo->setAccessibleDescription("Select microphone input source");
+        AetherSDR::applyComboStyle(m_micSourceCombo);
+        m_micSourceCombo->addItems({"MIC", "BAL", "LINE", "ACC", "PC"});
+        // The full list is FlexRadio's connectors; setSelectableMicInputs()
+        // narrows it to PC on a radio whose input this client cannot choose.
+        connect(m_micSourceCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+                this, [this](int) {
+            if (!m_updatingFromModel && m_model) {
+                m_model->setMicSelection(m_micSourceCombo->currentText());
+            }
+        });
+        row->addWidget(m_micSourceCombo);
+
+        m_micLevelSlider = new GuardedSlider(Qt::Horizontal);
+        m_micLevelSlider->setRange(0, 100);
+        applyPrimarySliderStyle(m_micLevelSlider);
+        m_micLevelSlider->setAccessibleName("Microphone gain");
+        m_micLevelSlider->setAccessibleDescription("Microphone input level, 0 to 100");
+        row->addWidget(m_micLevelSlider, 1);
+
+        m_micLevelLabel = new QLabel("50");
+        m_micLevelLabel->setStyleSheet(kLabelStyle);
+        m_micLevelLabel->setFixedWidth(22);
+        m_micLevelLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        row->addWidget(m_micLevelLabel);
+
+        m_accBtn = new QPushButton("+ACC");
+        m_accBtn->setCheckable(true);
+        m_accBtn->setFixedHeight(22);
+        m_accBtn->setFixedWidth(48);
+        m_accBtn->setAccessibleName("Accessory mic input");
+        m_accBtn->setAccessibleDescription("Enable accessory microphone input");
+        m_accBtn->setStyleSheet(QString(kButtonBase) + kGreenActive);
+        row->addWidget(m_accBtn);
+
+        connect(m_micLevelSlider, &QSlider::valueChanged, this, [this](int v) {
+            m_micLevelLabel->setText(QString::number(v));
+            // Don't push to the radio in RADE mode: the slider is acting
+            // as client-side RADE gain (PcMicGain), and sending
+            // mic_level=N would silently overwrite the user's hardware-mic
+            // setting. Ordinary PC mode is resolved by the capability-aware
+            // model sync below; only RADE unconditionally owns client gain.
+            if (!m_updatingFromModel) {
+                if (m_model && !m_radeActive)
+                    m_model->setMicLevel(v);
+                const bool clientOwnsGain =
+                    m_radeActive
+                    || (m_selectableMicInputs && m_model
+                        && m_model->micSelection() == QLatin1String("PC"));
+                if (clientOwnsGain)
+                    emit micLevelChanged(v);
+            }
+        });
+
+        connect(m_accBtn, &QPushButton::toggled, this, [this](bool on) {
+            if (!m_updatingFromModel && m_model)
+                m_model->setMicAcc(on);
+        });
+
+        vbox->addLayout(row);
+    }
+
+    // ── PROC + NOR/DX/DX+ slider + DAX ──────────────────────────────────
+    {
+        auto* row = new QHBoxLayout;
+        row->setSpacing(4);
+
+        m_procBtn = new QPushButton("PROC");
+        m_procBtn->setCheckable(true);
+        m_procBtn->setFixedHeight(22);
+        m_procBtn->setFixedWidth(48);
+        m_procBtn->setAccessibleName("Speech processor");
+        m_procBtn->setAccessibleDescription("Toggle speech processor for compression");
+        m_procBtn->setStyleSheet(QString(kButtonBase) + kGreenActive);
+        row->addWidget(m_procBtn);
+
+        // 3-position slider with NOR / DX / DX+ labels
+        auto* procGroup = new QWidget;
+        auto* procVbox = new QVBoxLayout(procGroup);
+        procVbox->setContentsMargins(0, 0, 0, 0);
+        procVbox->setSpacing(0);
+
+        auto* labelsRow = new QHBoxLayout;
+        labelsRow->setContentsMargins(0, 0, 0, 0);
+        auto* norLbl = new QLabel("NOR");
+        auto* dxLbl = new QLabel("DX");
+        auto* dxPlusLbl = new QLabel("DX+");
+        const QString tickLabelStyle = "QLabel { color: #c8d8e8; font-size: 8px; }";
+        norLbl->setStyleSheet(tickLabelStyle);
+        dxLbl->setStyleSheet(tickLabelStyle);
+        dxPlusLbl->setStyleSheet(tickLabelStyle);
+        norLbl->setAlignment(Qt::AlignLeft | Qt::AlignBottom);
+        dxLbl->setAlignment(Qt::AlignCenter | Qt::AlignBottom);
+        dxPlusLbl->setAlignment(Qt::AlignRight | Qt::AlignBottom);
+        labelsRow->addWidget(norLbl);
+        labelsRow->addWidget(dxLbl);
+        labelsRow->addWidget(dxPlusLbl);
+        procVbox->addLayout(labelsRow);
+
+        m_procSlider = new GuardedSlider(Qt::Horizontal);
+        m_procSlider->setRange(0, 2);
+        m_procSlider->setTickInterval(1);
+        m_procSlider->setTickPosition(QSlider::NoTicks);
+        m_procSlider->setPageStep(1);
+        m_procSlider->setFixedHeight(14);
+        m_procSlider->setAccessibleName("Processor level");
+        m_procSlider->setAccessibleDescription("Speech processor level: Normal, DX, or DX+");
+        applyPrimarySliderStyle(m_procSlider);
+        procVbox->addWidget(m_procSlider);
+
+        row->addWidget(procGroup, 1);
+
+        m_daxBtn = new QPushButton("DAX");
+        m_daxBtn->setCheckable(true);
+        m_daxBtn->setFixedHeight(22);
+        m_daxBtn->setFixedWidth(48);
+        m_daxBtn->setAccessibleName("DAX digital audio");
+        m_daxBtn->setAccessibleDescription("Toggle DAX digital audio exchange");
+        m_daxBtn->setStyleSheet(QString(kButtonBase) + kBlueActive);
+        row->addWidget(m_daxBtn);
+
+        connect(m_procBtn, &QPushButton::toggled, this, [this](bool on) {
+            if (!m_updatingFromModel && m_model)
+                m_model->setSpeechProcessorEnable(on);
+        });
+
+        connect(m_procSlider, &QSlider::valueChanged, this, [this](int pos) {
+            if (!m_updatingFromModel && m_model) {
+                static constexpr int kLevels[] = {0, 1, 2};
+                m_model->setSpeechProcessorLevel(kLevels[qBound(0, pos, 2)]);
+            }
+        });
+
+        connect(m_daxBtn, &QPushButton::toggled, this, [this](bool on) {
+            if (!m_updatingFromModel && m_model)
+                m_model->setDax(on);
+        });
+
+        vbox->addLayout(row);
+    }
+
+    // ── MON button + monitor volume slider ───────────────────────────────
+    {
+        auto* row = new QHBoxLayout;
+        row->setSpacing(4);
+
+        m_monBtn = new QPushButton("MON");
+        m_monBtn->setCheckable(true);
+        m_monBtn->setFixedHeight(22);
+        m_monBtn->setFixedWidth(48);
+        m_monBtn->setAccessibleName("TX monitor");
+        m_monBtn->setAccessibleDescription("Toggle sidetone monitor of transmitted audio");
+        m_monBtn->setStyleSheet(QString(kButtonBase) + kGreenActive);
+        row->addWidget(m_monBtn);
+
+        m_monSlider = new GuardedSlider(Qt::Horizontal);
+        m_monSlider->setRange(0, 100);
+        applyPrimarySliderStyle(m_monSlider);
+        m_monSlider->setAccessibleName("Monitor volume");
+        m_monSlider->setAccessibleDescription("TX sidetone monitor volume");
+        row->addWidget(m_monSlider, 1);
+
+        m_monLabel = new QLabel("50");
+        m_monLabel->setStyleSheet(kLabelStyle);
+        m_monLabel->setFixedWidth(22);
+        m_monLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        row->addWidget(m_monLabel);
+
+        connect(m_monBtn, &QPushButton::toggled, this, [this](bool on) {
+            if (!m_updatingFromModel && m_model)
+                m_model->setSbMonitor(on);
+        });
+
+        connect(m_monSlider, &QSlider::valueChanged, this, [this](int v) {
+            m_monLabel->setText(QString::number(v));
+            if (!m_updatingFromModel && m_model)
+                m_model->setMonGainSb(v);
+        });
+
+        vbox->addLayout(row);
+    }
+}
+
+// ── CW sub-panel ─────────────────────────────────────────────────────────────
+
+void PhoneCwApplet::buildCwPanel()
+{
+    m_cwPanel = new QWidget;
+    auto* vbox = new QVBoxLayout(m_cwPanel);
+    vbox->setContentsMargins(4, 2, 4, 6);
+    vbox->setSpacing(4);
+
+    // ── ALC gauge (post-SW-ALC SSB-peak, dBFS) ──────────────────────────
+    // Mirrors the Phone-panel ALC gauge — both read from the same
+    // MeterModel::swAlcChanged source.  Range covers normal operating
+    // window (-20…0 dBFS); excessive ALC pins at 0.
+    m_alcGaugeCw = new HGauge(kAlcGaugeFloorDbfs, 0.0f, -3.0f, "ALC", "dBFS",
+        {{-20, "-20"}, {-15, "-15"}, {-10, "-10"}, {-5, "-5"}, {0, "0"}});
+    m_alcGaugeCw->setFillFromRight(true);  // empty at -20, fills leftward toward 0
+    m_alcGaugeCw->setValueImmediate(kAlcGaugeFloorDbfs);
+    m_alcGaugeCw->setAccessibleName("ALC gauge (CW)");
+    m_alcGaugeCw->setAccessibleDescription("Automatic level control — post-software-ALC SSB peak (dBFS)");
+    m_alcGaugeCw->setHoverValueFormatter(alcHoverFormatter());
+    m_alcGaugeCw->setHoverValuePopupEnabled(true);
+    vbox->addWidget(m_alcGaugeCw);
+    vbox->addSpacing(2);
+
+    // All left-side labels/buttons share the same width so sliders align.
+    static constexpr int kLeftColW = 70;
+    static constexpr int kValueW   = 36;
+    static constexpr int kGap      = 4;   // pad between label/button and slider
+
+    // ── Delay: label + slider + inset value ─────────────────────────────
+    {
+        auto* row = new QHBoxLayout;
+        row->setSpacing(4);
+
+        auto* lbl = new QLabel("Delay:");
+        AetherSDR::ThemeManager::instance().applyStyleSheet(lbl, "QLabel { color: {{color.text.secondary}}; font-size: 11px; }");
+        lbl->setFixedWidth(kLeftColW);
+        row->addWidget(lbl);
+
+        row->addSpacing(kGap);
+
+        m_delaySlider = new GuardedSlider(Qt::Horizontal);
+        m_delaySlider->setRange(0, 2000);
+        m_delaySlider->setSingleStep(10);
+        m_delaySlider->setPageStep(100);
+        m_delaySlider->setAccessibleName("CW delay");
+        m_delaySlider->setAccessibleDescription("CW break-in delay in milliseconds");
+        applyPrimarySliderStyle(m_delaySlider);
+        row->addWidget(m_delaySlider, 1);
+
+        m_delayEdit = new QLineEdit("500");
+        m_delayEdit->setStyleSheet(kInsetEditStyle);
+        m_delayEdit->setFixedWidth(kValueW);
+        m_delayEdit->setAlignment(Qt::AlignCenter);
+        m_delayEdit->setValidator(new QIntValidator(0, 2000, m_delayEdit));
+        m_delayEdit->setAccessibleName("CW delay value");
+        m_delayEdit->setAccessibleDescription("CW break-in delay in milliseconds, 0 to 2000");
+        row->addWidget(m_delayEdit);
+
+        connect(m_delaySlider, &QSlider::valueChanged, this, [this](int v) {
+            if (!m_delayEdit->hasFocus())
+                m_delayEdit->setText(QString::number(v));
+            if (!m_updatingFromModel && m_model)
+                m_model->setCwDelay(v);
+        });
+        connect(m_delayEdit, &QLineEdit::editingFinished, this, [this]() {
+            int v = qBound(0, m_delayEdit->text().toInt(), 2000);
+            m_delayEdit->setText(QString::number(v));
+            m_delaySlider->setValue(v);
+        });
+
+        vbox->addLayout(row);
+    }
+
+    // ── Speed: label + slider + inset value ─────────────────────────────
+    {
+        auto* row = new QHBoxLayout;
+        row->setSpacing(4);
+
+        auto* lbl = new QLabel("Speed:");
+        AetherSDR::ThemeManager::instance().applyStyleSheet(lbl, "QLabel { color: {{color.text.secondary}}; font-size: 11px; }");
+        lbl->setFixedWidth(kLeftColW);
+        row->addWidget(lbl);
+
+        row->addSpacing(kGap);
+
+        m_speedSlider = new GuardedSlider(Qt::Horizontal);
+        m_speedSlider->setRange(5, 100);
+        m_speedSlider->setAccessibleName("CW speed");
+        m_speedSlider->setAccessibleDescription("CW keying speed in words per minute");
+        applyPrimarySliderStyle(m_speedSlider);
+        row->addWidget(m_speedSlider, 1);
+
+        m_speedEdit = new QLineEdit("20");
+        m_speedEdit->setStyleSheet(kInsetEditStyle);
+        m_speedEdit->setFixedWidth(kValueW);
+        m_speedEdit->setAlignment(Qt::AlignCenter);
+        m_speedEdit->setValidator(new QIntValidator(5, 100, m_speedEdit));
+        m_speedEdit->setAccessibleName("CW speed value");
+        m_speedEdit->setAccessibleDescription("CW keying speed in words per minute, 5 to 100");
+        row->addWidget(m_speedEdit);
+
+        connect(m_speedSlider, &QSlider::valueChanged, this, [this](int v) {
+            if (!m_speedEdit->hasFocus())
+                m_speedEdit->setText(QString::number(v));
+            if (!m_updatingFromModel && m_model)
+                m_model->setCwSpeed(v);
+        });
+        connect(m_speedEdit, &QLineEdit::editingFinished, this, [this]() {
+            int v = qBound(5, m_speedEdit->text().toInt(), 100);
+            m_speedEdit->setText(QString::number(v));
+            m_speedSlider->setValue(v);
+        });
+
+        vbox->addLayout(row);
+    }
+
+    // ── Sidetone: toggle button + slider + inset value ──────────────────
+    {
+        auto* row = new QHBoxLayout;
+        row->setSpacing(4);
+
+        m_sidetoneBtn = new QPushButton("Sidetone");
+        m_sidetoneBtn->setCheckable(true);
+        m_sidetoneBtn->setFixedHeight(22);
+        m_sidetoneBtn->setFixedWidth(kLeftColW);
+        m_sidetoneBtn->setAccessibleName("CW sidetone");
+        m_sidetoneBtn->setAccessibleDescription("Toggle CW sidetone monitor");
+        m_sidetoneBtn->setStyleSheet(QString(kButtonBase) + kGreenActive);
+        row->addWidget(m_sidetoneBtn);
+
+        row->addSpacing(kGap);
+
+        m_sidetoneSlider = new GuardedSlider(Qt::Horizontal);
+        m_sidetoneSlider->setRange(0, 100);
+        m_sidetoneSlider->setAccessibleName("Sidetone volume");
+        m_sidetoneSlider->setAccessibleDescription("CW sidetone monitor volume");
+        applyPrimarySliderStyle(m_sidetoneSlider);
+        row->addWidget(m_sidetoneSlider, 1);
+
+        m_sidetoneEdit = new QLineEdit("50");
+        m_sidetoneEdit->setStyleSheet(kInsetEditStyle);
+        m_sidetoneEdit->setFixedWidth(kValueW);
+        m_sidetoneEdit->setAlignment(Qt::AlignCenter);
+        m_sidetoneEdit->setValidator(new QIntValidator(0, 100, m_sidetoneEdit));
+        m_sidetoneEdit->setAccessibleName("Sidetone volume value");
+        m_sidetoneEdit->setAccessibleDescription("CW sidetone monitor volume, 0 to 100");
+        row->addWidget(m_sidetoneEdit);
+
+        connect(m_sidetoneBtn, &QPushButton::toggled, this, [this](bool on) {
+            if (!m_updatingFromModel && m_model)
+                m_model->setCwSidetone(on);
+            // Drive the local sidetone in lockstep with the radio's.
+            emit sidetoneEnabledChanged(on);
+        });
+
+        connect(m_sidetoneSlider, &QSlider::valueChanged, this, [this](int v) {
+            if (!m_sidetoneEdit->hasFocus())
+                m_sidetoneEdit->setText(QString::number(v));
+            if (!m_updatingFromModel && m_model)
+                m_model->setMonGainCw(v);
+            // Same volume for both radio (mon_gain_cw) and local sidetone.
+            emit sidetoneVolumeChanged(v);
+        });
+        connect(m_sidetoneEdit, &QLineEdit::editingFinished, this, [this]() {
+            int v = qBound(0, m_sidetoneEdit->text().toInt(), 100);
+            m_sidetoneEdit->setText(QString::number(v));
+            m_sidetoneSlider->setValue(v);
+        });
+
+        vbox->addLayout(row);
+    }
+
+    // ── L / R pan slider ─────────────────────────────────────────────────
+    {
+        auto* row = new QHBoxLayout;
+        row->setSpacing(4);
+
+        // L/R labels sit close to the slider ends, not in the wide left column
+        auto* lLbl = new QLabel("L");
+        lLbl->setStyleSheet(kDimLabelStyle);
+        row->addWidget(lLbl);
+
+        m_cwPanSlider = new GuardedSlider(Qt::Horizontal);
+        m_cwPanSlider->setRange(0, 100);
+        m_cwPanSlider->setValue(50);
+        m_cwPanSlider->setAccessibleName("CW audio pan");
+        m_cwPanSlider->setAccessibleDescription("CW monitor audio pan, left to right");
+        applyPrimarySliderStyle(m_cwPanSlider);
+        row->addWidget(m_cwPanSlider, 1);
+
+        auto* rLbl = new QLabel("R");
+        rLbl->setStyleSheet(kDimLabelStyle);
+        row->addWidget(rLbl);
+
+        connect(m_cwPanSlider, &QSlider::valueChanged, this, [this](int v) {
+            if (!m_updatingFromModel && m_model)
+                m_model->setMonPanCw(v);
+        });
+        // Double-click recenters the pan to 50 (center).
+        m_cwPanSlider->installEventFilter(this);
+
+        vbox->addLayout(row);
+    }
+
+    // ── Bottom row: Breakin, Iambic, Pitch stepper ──────────────────────
+    {
+        auto* row = new QHBoxLayout;
+        row->setSpacing(4);
+
+        m_breakinBtn = new QPushButton("Breakin");
+        m_breakinBtn->setCheckable(true);
+        m_breakinBtn->setFixedHeight(22);
+        m_breakinBtn->setAccessibleName("CW break-in");
+        m_breakinBtn->setAccessibleDescription("Toggle full break-in QSK mode");
+        m_breakinBtn->setStyleSheet(QString(kButtonBase) + kGreenActive);
+        row->addWidget(m_breakinBtn);
+
+        m_iambicBtn = new QPushButton("Iambic");
+        m_iambicBtn->setCheckable(true);
+        m_iambicBtn->setFixedHeight(22);
+        m_iambicBtn->setAccessibleName("Iambic keyer");
+        m_iambicBtn->setAccessibleDescription("Toggle iambic paddle keyer mode");
+        m_iambicBtn->setStyleSheet(QString(kButtonBase) + kBlueActive);
+        row->addWidget(m_iambicBtn);
+
+        row->addStretch();
+
+        // Pitch: label + < value > stepper (inset display matching RIT/XIT style)
+        auto* pitchLbl = new QLabel("Pitch:");
+        AetherSDR::ThemeManager::instance().applyStyleSheet(pitchLbl, "QLabel { color: {{color.text.secondary}}; font-size: 11px; }");
+        row->addWidget(pitchLbl);
+
+        m_pitchDown = new CwTriBtn(CwTriBtn::Left);
+        m_pitchDown->setAccessibleName("CW pitch down");
+        row->addWidget(m_pitchDown);
+
+        m_pitchEdit = new QLineEdit("600");
+        m_pitchEdit->setAlignment(Qt::AlignCenter);
+        m_pitchEdit->setFixedWidth(48);
+        m_pitchEdit->setAccessibleName("CW pitch frequency");
+        m_pitchEdit->setAccessibleDescription("CW sidetone pitch in Hz, 100 to 6000");
+        m_pitchEdit->setValidator(new QIntValidator(100, 6000, m_pitchEdit));
+        AetherSDR::ThemeManager::instance().applyStyleSheet(m_pitchEdit, "QLineEdit { font-size: 11px; background: {{color.background.0}}; border: 1px solid {{color.background.1}}; "
+            "border-radius: 3px; padding: 1px 3px; color: {{color.text.primary}}; }"
+            "QLineEdit:focus { border: 1px solid {{color.accent}}; }");
+        row->addWidget(m_pitchEdit);
+
+        m_pitchUp = new CwTriBtn(CwTriBtn::Right);
+        m_pitchUp->setAccessibleName("CW pitch up");
+        row->addWidget(m_pitchUp);
+
+        connect(m_breakinBtn, &QPushButton::toggled, this, [this](bool on) {
+            if (!m_updatingFromModel && m_model)
+                m_model->setCwBreakIn(on);
+        });
+
+        connect(m_iambicBtn, &QPushButton::toggled, this, [this](bool on) {
+            if (!m_updatingFromModel && m_model)
+                m_model->setCwIambic(on);
+        });
+
+        // Pitch steps by 10 Hz (matching SmartSDR).
+        // Read current value from the edit so rapid clicks accumulate
+        // correctly without waiting for the radio roundtrip.
+        connect(m_pitchDown, &QPushButton::clicked, this, [this]() {
+            if (!m_model) return;
+            int hz = qBound(100, m_pitchEdit->text().toInt() - 10, 6000);
+            m_model->setCwPitch(hz);
+            m_pitchEdit->setText(QString::number(hz));
+        });
+        connect(m_pitchUp, &QPushButton::clicked, this, [this]() {
+            if (!m_model) return;
+            int hz = qBound(100, m_pitchEdit->text().toInt() + 10, 6000);
+            m_model->setCwPitch(hz);
+            m_pitchEdit->setText(QString::number(hz));
+        });
+        connect(m_pitchEdit, &QLineEdit::editingFinished, this, [this]() {
+            if (!m_model) return;
+            int hz = qBound(100, m_pitchEdit->text().toInt(), 6000);
+            m_pitchEdit->setText(QString::number(hz));
+            m_model->setCwPitch(hz);
+        });
+
+        vbox->addLayout(row);
+    }
+
+}
+
+// ── Mode switching ───────────────────────────────────────────────────────────
+
+void PhoneCwApplet::setMode(const QString& mode)
+{
+    // A Flex reports bare "CW"; an Icom and an HL2 spell the same mode CWU,
+    // and CWL is the reverse-side one. All three drive this applet.
+    bool isCw = isCwMode(mode);
+    m_stack->setCurrentIndex(isCw ? 1 : 0);
+}
+
+// ── Model binding ────────────────────────────────────────────────────────────
+
+void PhoneCwApplet::setTransmitModel(TransmitModel* model)
+{
+    m_model = model;
+    if (!m_model) return;
+
+    // Phone signals
+    connect(m_model, &TransmitModel::micStateChanged,
+            this, &PhoneCwApplet::syncPhoneFromModel);
+    connect(m_model, &TransmitModel::stateChanged,
+            this, &PhoneCwApplet::applyLevelMeterReceiveGate);
+    connect(m_model, &TransmitModel::moxChanged,
+            this, [this](bool) { applyLevelMeterReceiveGate(); });
+
+    connect(m_model, &TransmitModel::micProfileListChanged, this, [this]() {
+        m_updatingFromModel = true;
+        const QSignalBlocker blocker(m_micProfileCombo);
+        const QString current = m_micProfileCombo->currentText();
+        m_micProfileCombo->clear();
+        m_micProfileCombo->addItems(m_model->micProfileList());
+        int idx = m_micProfileCombo->findText(m_model->activeMicProfile());
+        if (idx >= 0) m_micProfileCombo->setCurrentIndex(idx);
+        else if (!current.isEmpty()) {
+            idx = m_micProfileCombo->findText(current);
+            if (idx >= 0) m_micProfileCombo->setCurrentIndex(idx);
+        }
+        m_updatingFromModel = false;
+    });
+
+    // Host-modulating backend: PC is the only possible source, so show it and
+    // take the choice away rather than offering jacks that do not exist.
+    connect(m_model, &TransmitModel::hostModulationChanged, this, [this](bool on) {
+        if (!m_micSourceCombo) return;
+        m_updatingFromModel = true;
+        const QSignalBlocker blocker(m_micSourceCombo);
+        if (on) {
+            m_micSourceCombo->clear();
+            m_micSourceCombo->addItem(QStringLiteral("PC"));
+            m_micSourceCombo->setCurrentIndex(0);
+        }
+        m_micSourceCombo->setEnabled(!on);
+        m_micSourceCombo->setToolTip(
+            on ? tr("This radio is modulated by ArtemisSDR-NXT, so the PC microphone "
+                    "is the only input. The other sources are FlexRadio jacks.")
+               : QString());
+        m_updatingFromModel = false;
+    });
+
+    connect(m_model, &TransmitModel::micInputListChanged, this, [this]() {
+        m_updatingFromModel = true;
+        const QSignalBlocker blocker(m_micSourceCombo);
+        const QString current = m_model->micSelection();
+        m_micSourceCombo->clear();
+        m_micSourceCombo->addItems(m_model->micInputList());
+        int idx = m_micSourceCombo->findText(current);
+        if (idx >= 0) m_micSourceCombo->setCurrentIndex(idx);
+        m_updatingFromModel = false;
+    });
+
+    // CW signals — phoneStateChanged covers CW field updates too
+    connect(m_model, &TransmitModel::phoneStateChanged,
+            this, &PhoneCwApplet::syncCwFromModel);
+
+    syncPhoneFromModel();
+    syncCwFromModel();
+}
+
+// ── Phone sync ───────────────────────────────────────────────────────────────
+
+void PhoneCwApplet::syncPhoneFromModel()
+{
+    if (!m_model) return;
+    m_updatingFromModel = true;
+
+    {
+        const QSignalBlocker blocker(m_micSourceCombo);
+        int idx = m_micSourceCombo->findText(m_model->micSelection());
+        if (idx >= 0) m_micSourceCombo->setCurrentIndex(idx);
+    }
+
+    // A genuine selectable PC input is Flex client audio and therefore owns
+    // PcMicGain.  On Icom/HL2 the single "PC" label is synthetic: the backend
+    // still owns and reports its modulation level, so adopt that radio value.
+    const bool clientOwnsGain =
+        m_radeActive
+        || (m_selectableMicInputs
+            && m_model->micSelection() == QLatin1String("PC"));
+    const QSignalBlocker micLevelBlocker(m_micLevelSlider);
+    if (clientOwnsGain) {
+        int pcGain = AppSettings::instance().value("PcMicGain", 100).toInt();
+        m_micLevelSlider->setValue(pcGain);
+        m_micLevelLabel->setText(QString::number(pcGain));
+    } else {
+        m_micLevelSlider->setValue(m_model->micLevel());
+        m_micLevelLabel->setText(QString::number(m_model->micLevel()));
+    }
+    m_accBtn->setChecked(m_model->micAcc());
+    m_procBtn->setChecked(m_model->speechProcessorEnable());
+
+    {
+        int level = m_model->speechProcessorLevel();
+        int pos = qBound(0, level, 2);
+        m_procSlider->setValue(pos);
+    }
+
+    { const QSignalBlocker b(m_daxBtn); m_daxBtn->setChecked(m_model->daxOn()); }
+    m_monBtn->setChecked(m_model->sbMonitor());
+    m_monSlider->setValue(m_model->monGainSb());
+    m_monLabel->setText(QString::number(m_model->monGainSb()));
+
+    {
+        const QSignalBlocker blocker(m_micProfileCombo);
+        int idx = m_micProfileCombo->findText(m_model->activeMicProfile());
+        if (idx >= 0) m_micProfileCombo->setCurrentIndex(idx);
+    }
+
+    m_updatingFromModel = false;
+}
+
+// ── CW sync ──────────────────────────────────────────────────────────────────
+
+void PhoneCwApplet::syncCwFromModel()
+{
+    if (!m_model) return;
+    m_updatingFromModel = true;
+
+    m_delaySlider->setValue(m_model->cwDelay());
+    // hasFocus() guards prevent clobbering a value the user is mid-edit;
+    // the slider setValue above drives the non-focus setText via valueChanged.
+    if (!m_delayEdit->hasFocus())
+        m_delayEdit->setText(QString::number(m_model->cwDelay()));
+
+    m_speedSlider->setValue(m_model->cwSpeed());
+    if (!m_speedEdit->hasFocus())
+        m_speedEdit->setText(QString::number(m_model->cwSpeed()));
+
+    m_sidetoneBtn->setChecked(m_model->cwSidetone());
+    m_sidetoneSlider->setValue(m_model->monGainCw());
+    if (!m_sidetoneEdit->hasFocus())
+        m_sidetoneEdit->setText(QString::number(m_model->monGainCw()));
+
+    m_cwPanSlider->setValue(m_model->monPanCw());
+
+    m_breakinBtn->setChecked(m_model->cwBreakIn());
+    m_iambicBtn->setChecked(m_model->cwIambic());
+
+    if (!m_pitchEdit->hasFocus())
+        m_pitchEdit->setText(QString::number(m_model->cwPitch()));
+
+    m_updatingFromModel = false;
+}
+
+// ── RADE state ───────────────────────────────────────────────────────────────
+
+void PhoneCwApplet::setRadeActive(bool on)
+{
+    if (m_radeActive == on) return;
+    m_radeActive = on;
+    // Refresh slider to show PcMicGain when RADE is active (client-authoritative)
+    // or the radio's mic_level when reverting to a hardware mic path.
+    syncPhoneFromModel();
+    applyLevelMeterReceiveGate();
+    if (!on) {
+        m_levelGauge->setValue(-150.0f);
+        m_levelGauge->setPeakValue(-150.0f);
+    }
+}
+
+// ── Meter updates ────────────────────────────────────────────────────────────
+
+void PhoneCwApplet::updateMeters(float micLevel, float compLevel,
+                                  float micPeak, float compPeak)
+{
+    Q_UNUSED(compLevel);
+    Q_UNUSED(compPeak);
+
+    // Suppress every mic level source while receiving when the user disables
+    // the level meter during receive.
+    if (m_model && !m_model->metInRx() && !m_model->isTransmitting()) {
+        applyLevelMeterReceiveGate();
+        return;
+    }
+
+    m_levelGauge->setValue(micLevel);
+    m_levelGauge->setPeakValue(micPeak);
+    // Compression gauge is now driven exclusively by updateCompression()
+}
+
+void PhoneCwApplet::applyLevelMeterReceiveGate()
+{
+    if (m_model && !m_model->metInRx() && !m_model->isTransmitting()) {
+        m_levelGauge->setValue(-150.0f);
+        m_levelGauge->setPeakValue(-150.0f);
+    }
+}
+
+void PhoneCwApplet::resetLevelMeter()
+{
+    m_levelGauge->setValueImmediate(kLevelGaugeFloorDbfs);
+    m_levelGauge->clearPeak();
+}
+
+void PhoneCwApplet::updateCompression(float compPeak)
+{
+    // MeterModel exposes COMPPEAK as a positive 0..25 dB compression amount.
+    // The P/CW gauge face is reversed: 0 = none, -25 = full.
+    const float compressionDb = qBound(0.0f, compPeak, 25.0f);
+    m_compGauge->setValue(-compressionDb);
+}
+
+void PhoneCwApplet::updateAlc(float alc)
+{
+    // Single source (MeterModel::swAlcChanged) → both panel mirrors.
+    // HGauge clamps to its construction range, so values outside [-20, 0]
+    // pin at the appropriate end.
+    if (m_alcGaugePhone) m_alcGaugePhone->setValue(alc);
+    if (m_alcGaugeCw)    m_alcGaugeCw->setValue(alc);
+}
+
+bool PhoneCwApplet::eventFilter(QObject* obj, QEvent* ev)
+{
+    if (obj == m_cwPanSlider && ev->type() == QEvent::MouseButtonDblClick) {
+        m_cwPanSlider->setValue(50);
+        return true;
+    }
+    return QWidget::eventFilter(obj, ev);
+}
+
+} // namespace AetherSDR

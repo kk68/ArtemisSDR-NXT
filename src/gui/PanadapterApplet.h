@@ -1,0 +1,215 @@
+#pragma once
+
+#include <QPoint>
+#include <QWidget>
+
+class QComboBox;
+class QLabel;
+class QPushButton;
+class QSlider;
+class QTextEdit;
+class RangeSlider;
+
+class QVBoxLayout;
+
+namespace AetherSDR {
+
+class SpectrumWidget;
+class CallsignCard;
+#ifdef AETHER_ASR_ENABLED
+class CopyAssistPanel;
+class SendAssistPanel;
+#endif
+
+// Container for a single panadapter display (FFT spectrum + waterfall).
+// Adds a title bar with placeholder min/max/close buttons above the
+// SpectrumWidget.  Prepares for future multi-slice stacking where each
+// slice gets its own PanadapterApplet in a vertical splitter.
+class PanadapterApplet : public QWidget {
+    Q_OBJECT
+    // Expose panId via the meta-object so the automation bridge (core/, no GUI
+    // include) can map a pan back to its radio stream id without depending on
+    // this header — used by `grab pan <index>` and `pan close <index>` (#3646).
+    Q_PROPERTY(QString panId READ panId WRITE setPanId)
+
+public:
+    explicit PanadapterApplet(QWidget* parent = nullptr);
+
+    SpectrumWidget* spectrumWidget() const { return m_spectrum; }
+
+    QString panId() const { return m_panId; }
+    void setPanId(const QString& id) { m_panId = id; }
+
+    void setSliceId(int id, const QString& perClientLetter = QString());
+    void clearSliceTitle();
+    QString sliceTitle() const;
+
+    void setMultiPanMode(bool multi);
+    void setFloatingState(bool floating);
+
+    // Canvas hosting (RFC #4887 phase 4): while the applet is an item on the
+    // workspace canvas its title strip streams the live-move gesture, the
+    // same mechanism as ContainerTitleBar's canvas mode — a real gesture the
+    // canvas session follows, not a QDrag ghost.  Set by PanadapterStack's
+    // detachForCanvas()/returnFromCanvas(); mutually exclusive with
+    // floating, whose frameless-move branches take precedence.
+    void setOnCanvas(bool on);
+    bool isOnCanvas() const { return m_onCanvas; }
+
+#ifdef AETHER_ASR_ENABLED
+    // Copy Assist (ASR) decode dock — mirrors the CW decode panel: docked under
+    // the waterfall, resizable, hidden until shown. copyAssistPanel() lazily
+    // builds it and returns the content widget for the controller to drive.
+    CopyAssistPanel* copyAssistPanel();
+    void setCopyAssistVisible(bool visible);
+    bool isCopyAssistVisible() const;
+#endif
+
+    // Send Assist (TTS) dock: the transmit-side twin of the Copy Assist
+    // dock, under the waterfall, resizable, hidden until shown.
+    // sendAssistPanel() lazily builds it and returns the content widget.
+    SendAssistPanel* sendAssistPanel();
+    void setSendAssistVisible(bool visible);
+    bool isSendAssistVisible() const;
+
+    // CW decode panel
+    void setCwPanelVisible(bool visible);
+    void appendCwText(const QString& text, float cost = 0.0f);
+    void appendCwTextTx(const QString& text, float cost = 0.0f);
+    void setCwStats(float pitchHz, float speedWpm);
+    void clearCwText();
+    QPushButton* lockPitchButton()  const { return m_lockPitchBtn; }
+    QPushButton* lockSpeedButton()  const { return m_lockSpeedBtn; }
+    float        cwCostThreshold()  const { return m_cwCostThreshold; }
+    // Contact card beside the decoded text — MainWindow's QRZ wiring
+    // fills it when the CW stream identifies a station (hidden until then).
+    CallsignCard* cwCallsignCard() const { return m_cwCallsignCard; }
+    int speedRangeLow()   const;
+    int speedRangeHigh()  const;
+    int pitchRangeLow()   const;
+    int pitchRangeHigh()  const;
+
+    // RTTY decode panel
+    void  setRttyPanelVisible(bool visible);
+    void  appendRttyText(const QString& text, float confidence);
+    void  setRttyStats(float markLevel, float spaceLevel, float snrDb, bool locked);
+    void  clearRttyText();
+    int   rttyMarkHz()  const;
+    int   rttyShiftHz() const;
+    float rttyBaud()    const;
+    bool  rttyReverse() const;
+
+    QSize sizeHint() const override { return {800, 316}; }
+
+signals:
+    void activated(const QString& panId);
+    // The canvas live-move stream (RFC #4887 phase 4; only while on-canvas).
+    void canvasDragBegan(const QPoint& globalPos);
+    void canvasDragMoved(const QPoint& globalPos);
+    void canvasDragEnded(const QPoint& globalPos);
+    void closeRequested(const QString& panId);
+    void popOutClicked();
+    void dockClicked();
+    void maximizeRequested(const QString& panId);
+
+    // CW
+    void pitchRangeChanged(int minHz, int maxHz);
+    void speedRangeChanged(int minWpm, int maxWpm);
+    void cwPanelCloseRequested();
+    // RX text that passed the confidence filter and was rendered — the
+    // stream the CW callsign spotter watches for "DE <call> <call>".
+    void cwRxTextDisplayed(const QString& text);
+
+    // RTTY
+    void rttyMarkHzChanged(int hz);
+    void rttyShiftHzChanged(int hz);
+    void rttyBaudChanged(float baud);
+    void rttyReverseChanged(bool rev);
+    void rttyPanelCloseRequested();
+
+protected:
+    bool eventFilter(QObject* obj, QEvent* ev) override;
+
+private:
+    // Re-apply the decoded-text stylesheet at the current font size (#3628).
+    void applyCwFont();
+    // Change the decoded-text font size by `delta` px, clamp, and persist (#3628).
+    void adjustCwFont(int delta);
+    // Persist + clamp the CW panel height after a grip drag (#3628).
+    void setCwPanelHeight(int h);
+
+    QString         m_panId;
+    SpectrumWidget* m_spectrum{nullptr};
+    QWidget*        m_titleBar{nullptr};
+    QLabel*         m_titleLabel{nullptr};
+    QPushButton*    m_popOutBtn{nullptr};
+    QPushButton*    m_maxBtn{nullptr};
+    QPushButton*    m_closeBtn{nullptr};
+    bool            m_isFloating{false};
+
+    // Canvas-item state (RFC #4887 phase 4).
+    bool   m_onCanvas{false};
+    bool   m_canvasPressed{false};
+    bool   m_canvasDragging{false};
+    QPoint m_canvasPressPos;
+
+    // Main vertical layout (SpectrumWidget + docks); kept so the Copy Assist
+    // dock can be inserted at the bottom on demand.
+    QVBoxLayout*  m_mainLayout{nullptr};
+
+#ifdef AETHER_ASR_ENABLED
+    // Copy Assist (ASR) dock — mirrors the CW decode panel's grip/resize.
+    void setCopyAssistHeight(int h);
+    QWidget*         m_copyAssistDock{nullptr};
+    QWidget*         m_copyAssistGrip{nullptr};
+    CopyAssistPanel* m_copyAssistPanel{nullptr};
+    int              m_copyAssistHeight{160};
+    bool             m_copyAssistResizing{false};
+    int              m_copyAssistResizeStartY{0};
+    int              m_copyAssistResizeStartH{0};
+#endif
+
+    // Send Assist (TTS) dock: same grip/resize as the Copy Assist dock.
+    void setSendAssistHeight(int h);
+    QWidget*         m_sendAssistDock{nullptr};
+    QWidget*         m_sendAssistGrip{nullptr};
+    SendAssistPanel* m_sendAssistPanel{nullptr};
+    int              m_sendAssistHeight{150};
+    bool             m_sendAssistResizing{false};
+    int              m_sendAssistResizeStartY{0};
+    int              m_sendAssistResizeStartH{0};
+
+    // CW decode
+    QWidget*      m_cwPanel{nullptr};
+    QWidget*      m_cwGrip{nullptr};
+    QTextEdit*    m_cwText{nullptr};
+    CallsignCard* m_cwCallsignCard{nullptr};
+    QLabel*       m_cwStatsLabel{nullptr};
+    QSlider*      m_cwSensSlider{nullptr};
+    QPushButton*  m_lockPitchBtn{nullptr};
+    QPushButton*  m_lockSpeedBtn{nullptr};
+    RangeSlider*  m_pitchRangeSlider{nullptr};
+    RangeSlider*  m_speedRangeSlider{nullptr};
+    float         m_cwCostThreshold{0.70f};
+
+    // Adjustable, persisted decoded-text display (#3628)
+    int           m_cwFontPx{13};
+    int           m_cwPanelHeight{80};
+    bool          m_cwResizing{false};
+    int           m_cwResizeStartY{0};
+    int           m_cwResizeStartH{0};
+
+    enum class CwTextSource { None, Rx, Tx };
+    CwTextSource  m_lastCwTextSource{CwTextSource::None};
+
+    // RTTY decode
+    QWidget*      m_rttyPanel{nullptr};
+    QTextEdit*    m_rttyText{nullptr};
+    QLabel*       m_rttyStatsLabel{nullptr};
+    QComboBox*    m_rttyMarkCombo{nullptr};
+    QComboBox*    m_rttyShiftCombo{nullptr};
+    QComboBox*    m_rttyBaudCombo{nullptr};
+    QPushButton*  m_rttyRevBtn{nullptr};
+};
+
+} // namespace AetherSDR

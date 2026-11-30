@@ -1,0 +1,578 @@
+#pragma once
+
+#include <QObject>
+#include <QHash>
+#include <QMap>
+#include <QString>
+#include <QStringList>
+
+#include "core/backends/TransmitDelta.h"
+
+#include <functional>
+#include <optional>
+#include <QJsonObject>
+#include <QList>
+
+class QTimer;
+
+namespace AetherSDR {
+
+// ATU tune status values (from FlexLib ATUTuneStatus enum).
+enum class ATUStatus {
+    None,
+    NotStarted,
+    InProgress,
+    Bypass,
+    Successful,
+    OK,
+    FailBypass,
+    Fail,
+    Aborted,
+    ManualBypass
+};
+
+// State model for the radio's transmit parameters and internal ATU.
+//
+// Transmit status arrives via TCP as "transmit rfpower=93 tunepower=38 ..."
+// after "sub tx all".  ATU status arrives as "atu status=TUNE_SUCCESSFUL ...".
+//
+// Commands use "transmit set ..." for power, "transmit tune <0|1>" for tune,
+// "xmit <0|1>" for MOX, and "atu ..." for ATU control.
+class TransmitModel : public QObject {
+    Q_OBJECT
+
+public:
+    explicit TransmitModel(QObject* parent = nullptr);
+
+    // ── Transmit getters ────────────────────────────────────────────────────
+    int     rfPower()       const { return m_rfPower; }
+    int     tunePower()     const { return m_tunePower; }
+    bool    externalPaEnabled() const { return m_externalPaEnabled; }
+    bool    txCfirEnabled() const { return m_txCfirEnabled; }
+    bool    isTuning()      const { return m_tune; }
+    bool    isMox()         const { return m_mox; }
+    bool    isTransmitting() const { return m_transmitting; }
+    double  transmitFreq()  const { return m_transmitFreq; }  // MHz, from "transmit freq=..."
+    void    setTransmitting(bool tx);
+
+    // ── Mic / monitor / processor getters ─────────────────────────────────
+    QString micSelection()          const { return m_micSelection; }
+    int     micLevel()              const { return m_micLevel; }
+    bool    micAcc()                const { return m_micAcc; }
+    bool    speechProcessorEnable() const { return m_speechProcEnable; }
+    int     speechProcessorLevel()  const { return m_speechProcLevel; }
+    bool    companderOn()           const { return m_companderOn; }
+    int     companderLevel()        const { return m_companderLevel; }
+    bool    daxOn()                 const { return m_daxOn; }
+    bool    sbMonitor()             const { return m_sbMonitor; }
+    int     monGainSb()             const { return m_monGainSb; }
+
+    // ── VOX getters ───────────────────────────────────────────────────────
+    bool    voxEnable()     const { return m_voxEnable; }
+    int     voxLevel()      const { return m_voxLevel; }
+    int     voxDelay()      const { return m_voxDelay; }
+    bool    micBoost()      const { return m_micBoost; }
+    bool    micBias()       const { return m_micBias; }
+    bool    metInRx()       const { return m_metInRx; }
+    bool    syncCwx()       const { return m_syncCwx; }
+    int     amCarrierLevel() const { return m_amCarrierLevel; }
+    bool    dexpOn()         const { return m_dexpOn; }
+    int     dexpLevel()      const { return m_dexpLevel; }
+    // TX filter bounds.  ACCESSORS, not bare constants, deliberately: every
+    // backend shares this range today, but a radio that declares its own
+    // passband limits should be able to narrow it without any caller
+    // changing — the GUI already asks rather than assumes.
+    //
+    // FlexBackend clamps to the same range on the wire, which is where a
+    // radio-specific limit properly belongs; this is the client-side mirror.
+    static constexpr int kTxFilterMinHz      = 0;
+    static constexpr int kTxFilterMaxHz      = 10000;
+    static constexpr int kTxFilterMinWidthHz = 50;
+    int txFilterMinHz()      const { return kTxFilterMinHz; }
+    int txFilterMaxHz()      const { return kTxFilterMaxHz; }
+    int txFilterMinWidthHz() const { return kTxFilterMinWidthHz; }
+
+    int     txFilterLow()    const { return m_txFilterLow; }
+    int     txFilterHigh()   const { return m_txFilterHigh; }
+
+    // ── CW getters ──────────────────────────────────────────────────────
+    int     cwSpeed()       const { return m_cwSpeed; }
+    int     cwPitch()       const { return m_cwPitch; }
+    bool    cwBreakIn()     const { return m_cwBreakIn; }
+    int     cwDelay()       const { return m_cwDelay; }
+    bool    cwSidetone()    const { return m_cwSidetone; }
+    bool    cwIambic()      const { return m_cwIambic; }
+    int     cwIambicMode()  const { return m_cwIambicMode; }  // 0=A, 1=B
+    bool    cwSwapPaddles() const { return m_cwSwapPaddles; }
+    bool    cwlEnabled()    const { return m_cwlEnabled; }
+    int     monGainCw()     const { return m_monGainCw; }
+    int     monPanCw()      const { return m_monPanCw; }
+
+    // ── Interlock / TX settings getters ──────────────────────────────────────
+    int     accTxDelay()     const { return m_accTxDelay; }
+    int     tx1Delay()       const { return m_tx1Delay; }
+    int     tx2Delay()       const { return m_tx2Delay; }
+    int     tx3Delay()       const { return m_tx3Delay; }
+    int     txDelay()        const { return m_txDelay; }
+    int     interlockTimeout() const { return m_interlockTimeout; }
+    int     accTxReqPolarity() const { return m_accTxReqPolarity; }
+    int     rcaTxReqPolarity() const { return m_rcaTxReqPolarity; }
+    int     maxPowerLevel()  const { return m_maxPowerLevel; }
+    void    setMaxPowerLevel(int w) { if (m_maxPowerLevel != w) { m_maxPowerLevel = w; emit maxPowerLevelChanged(w); } }
+    QString tuneMode()        const { return m_tuneMode; }
+    QString txSliceMode()     const { return m_txSliceMode; }
+    bool    showTxInWaterfall() const { return m_showTxInWaterfall; }
+
+    // ── APD getters ─────────────────────────────────────────────────────────
+    bool    apdEnabled()        const { return m_apdEnabled; }
+    bool    apdConfigurable()   const { return m_apdConfigurable; }
+    bool    apdEqualizerActive()const { return m_apdEqActive; }
+
+    // External APD per-TX-antenna sampler-port assignment (SmartSDR 4.2.18+).
+    struct ApdSampler {
+        QString     selected{"INTERNAL"};
+        QStringList available{"INTERNAL"};
+    };
+    ApdSampler apdSampler(const QString& txAnt) const { return m_apdSamplers.value(txAnt); }
+    // Reset all state to defaults on disconnect — different radio models
+    // have different capabilities (APD, max power, pan count, etc.)
+    void resetState();
+
+    // ── ATU getters ─────────────────────────────────────────────────────────
+    bool      atuEnabled()      const { return m_atuEnabled; }
+    ATUStatus atuStatus()       const { return m_atuStatus; }
+    bool      memoriesEnabled() const { return m_memoriesEnabled; }
+    bool      usingMemory()     const { return m_usingMemory; }
+
+    // ── Host-side TX profiles ──────────────────────────────────────────────
+    // Named voice-shaping bundles for radios that have no profile store of
+    // their own (RadioCapabilities::hasProfiles == false): TX filter cut,
+    // mic gain, speech processor and monitor. While one is active it is the
+    // source of truth on every band: a backend's per-band recall of these
+    // values is re-asserted once from the working copy, and a value the
+    // backend then still answers differently (its own edge stepping) is
+    // adopted rather than fought. Drive, tune power and antenna stay per
+    // band in the backend. RadioModel persists the store per radio under
+    // the "txProfiles" feature document; loading never keys anything.
+    struct HostTxProfile {
+        QString name;
+        int  filterLowHz{100};
+        int  filterHighHz{2900};
+        int  micLevel{50};
+        bool processorOn{false};
+        int  processorLevel{0};
+        bool monitorOn{false};
+        int  monitorLevel{50};
+        [[nodiscard]] bool sameValues(const HostTxProfile& other) const;
+        [[nodiscard]] QJsonObject toJson() const;
+        static std::optional<HostTxProfile> fromJson(const QJsonObject& json);
+    };
+    static constexpr int kHostProfileStoreVersion = 1;
+    static QJsonObject defaultHostProfileStore();
+    void setHostProfilesEnabled(bool on);
+    bool hostProfilesEnabled() const { return m_hostProfilesEnabled; }
+    void loadHostProfileStore(const QJsonObject& doc);
+    [[nodiscard]] QJsonObject hostProfileStore() const;
+    bool hostProfileModified() const { return m_hostProfileModified; }
+    bool saveHostProfile(const QString& name);
+    bool deleteHostProfile(const QString& name);
+    bool renameHostProfile(const QString& from, const QString& to);
+    [[nodiscard]] HostTxProfile currentHostValues() const;
+
+    // ── Profile getters ─────────────────────────────────────────────────────
+    QStringList profileList()       const { return m_profileList; }
+    QString     activeProfile()     const { return m_activeProfile; }
+    QStringList micProfileList()    const { return m_micProfileList; }
+    QString     activeMicProfile()  const { return m_activeMicProfile; }
+    QStringList micInputList()      const { return m_micInputList; }
+
+    // Apply a normalized, typed transmit delta from the backend
+    // (IRadioBackend::transmitChanged). Vendor-neutral fields only — the Flex
+    // wire decode for all five transmit-family status planes lives in
+    // FlexBackend::decode*Status. Present-only. (aetherd RFC 2.3.)
+    void applyChanges(const TransmitDelta& delta);
+    void setProfileList(const QStringList& profiles);
+    void setActiveProfile(const QString& profile);
+    void setMicProfileList(const QStringList& profiles);
+    void setActiveMicProfile(const QString& profile);
+    void setMicInputList(const QStringList& inputs);
+
+    // PTT request coordinator (#2262) — single entry point for "user
+    // wants to key/unkey".  When Quindar is enabled and the active TX
+    // slice is on a phone mode, runs the engage/disengage tone state
+    // machine before the actual MOX flip; otherwise forwards directly
+    // to setMox().  All UI and TCI hardware-PTT callers should use this
+    // path so Quindar tones happen consistently regardless of source.
+    enum class PttSource : uint8_t {
+        Mox          = 0,   // GUI/local MOX or PTT
+        TciHardware  = 1,   // TCI radio-direct PTT (e.g. Stream Deck plugin)
+        Footswitch   = 2,   // future: serial-PTT or other hardware path
+        Tune         = 3,   // local TUNE/two-tone carrier
+        Dax          = 4,   // external digital-audio PTT path
+        Atu          = 5,   // internal automatic-tuner carrier
+        Wspr         = 6,   // local generated WSPR audio
+        Cat          = 7,   // SmartCAT/rigctl software PTT
+        TciAudio     = 8,   // TCI audio-stream PTT (distinct from hardware PTT)
+        VoiceKeyer   = 9,   // Send Assist / host voice keyer playing rendered speech
+    };
+
+    // Source of the most recently *initiated* key-up. Set by the keying entry
+    // points (requestPttOn / RadioModel::setTransmit / RadioModel's ATU command
+    // gate) so downstream consumers can tell an operator-driven MOX/PTT/VOX
+    // transmit from an ATU/TCI-hardware/DAX-triggered one — the radio interlock
+    // reports these software paths as source=SW, so the distinction has to be
+    // captured here at the funnel.
+    // Resets to Mox on full unkey so a subsequent hardware/VOX key (which never
+    // flows through a source-bearing entry point) is treated as operator TX.
+    PttSource activePttSource() const { return m_activePttSource; }
+    void      noteActivePttSource(PttSource source) { m_activePttSource = source; }
+
+    // ── Command methods (emit commandReady) ─────────────────────────────────
+    void setRfPower(int power);
+
+    // The host modulates, so the microphone is a PC input and nothing else.
+    //
+    // The mic-source list (MIC / BAL / LINE / ACC / PC) enumerates a FlexRadio's
+    // physical input jacks. A Hermes-Lite 2 has none of them: audio is
+    // modulated here and handed to the radio as IQ, so "PC" is not a preference
+    // but the only thing that can possibly be true. Offering the others invites
+    // the operator to select an input that silently transmits nothing.
+    void setHostModulation(bool on);
+    [[nodiscard]] bool hostModulation() const { return m_hostModulation; }
+
+    // Whether the connected radio has an antenna tuner at all
+    // (RadioCapabilities::hasTuner), pushed down by RadioModel on connect for
+    // the same reason hostModulation is: the capability lives on the backend and
+    // the widgets that need it only see this model.
+    //
+    // Defaults TRUE so nothing changes for a Flex, and so a widget that reads it
+    // before any backend has reported stays in the pre-existing state rather
+    // than briefly greying out a control that does exist.
+    void setHasTuner(bool present);
+    [[nodiscard]] bool hasTuner() const { return m_hasTuner; }
+    void setTunePower(int power);
+    void setExternalPaEnabled(bool enabled);
+    void setTxCfirEnabled(bool enabled);
+    void setTuneMode(const QString& mode);
+    void startTune(PttSource source = PttSource::Tune);
+    void startTwoToneTune(PttSource source = PttSource::Tune);
+    void toggleTwoToneTune();
+    void stopTune();
+    void setMox(bool on);
+
+    void requestPttOn(PttSource source);
+    void requestPttOff(PttSource source);
+    // Bindings injected once at MainWindow wire-up.  The coordinator
+    // needs the Quindar DSP module pointer to drive intro/outro
+    // phases, and a callable that returns the active TX slice's mode
+    // string for the phone-mode gate.  The mode-getter indirection
+    // keeps TransmitModel decoupled from RadioModel/SliceModel so the
+    // test executables don't need Qt6::Network linkage.
+    void setQuindarTone(class ClientQuindarTone* tone);
+    using TxModeGetter = std::function<QString()>;
+    void setTxModeGetter(TxModeGetter getter);
+    using PttPreflight = std::function<QString(PttSource)>;
+    void setPttPreflight(PttPreflight preflight);
+
+    // Pre-unkey hook: when set, requestPttOff() calls hook() instead of
+    // setMox(false) directly. Hook MUST eventually release PTT via setTransmit(false).
+    // Designed for RADE EOO intercept.
+    using PttOffHook = std::function<void()>;
+    void setPttOffHook(PttOffHook hook);
+    void clearPttOffHook();
+
+    void atuStart();
+    void atuBypass();
+    void setAtuMemories(bool on);
+    // Clears the radio's entire ATU memory database. FlexLib's ATUClearMemories
+    // sends "atu clear"; the radio acknowledges with R|0| only — no status echo.
+    void atuClearMemories();
+    void loadProfile(const QString& name);
+    void setApdEnabled(bool on);
+    void setApdSamplerPort(const QString& txAnt, const QString& port);
+    void resetApdEqualizer();
+
+    // ── Mic / monitor / processor commands ────────────────────────────────
+    void setMicSelection(const QString& input);
+    void setMicLevel(int level);
+    void setMicAcc(bool on);
+    void setSpeechProcessorEnable(bool on);
+    void setSpeechProcessorLevel(int level);
+    // Adopt speech-processor state that did NOT come from this model — the
+    // client-side compressor on a host-modulating backend, where PROC drives our
+    // own DSP and the operator can also reach that same compressor through the
+    // Aetherial strip.
+    //
+    // Updates the state and notifies the UI WITHOUT emitting commandReady, which
+    // is the whole point: the setters above are operator INTENT and must stay
+    // that way (Principle II), so an observer that mirrored engine state back
+    // through them would echo our own state as a fresh command and, with the
+    // strip on the other end, oscillate. Returns true when something changed.
+    bool applySpeechProcessorState(bool on, int level);
+    // Adopt a mic selection the OPERATOR did not choose — a radio whose input
+    // this client cannot select forces the source, and the model must agree
+    // with what the UI is showing. Like applySpeechProcessorState this updates
+    // state WITHOUT emitting commandReady, because pushing a forced value back
+    // out as operator intent is how a capability turns into a command nobody
+    // issued. Returns true when something changed.
+    bool applyMicSelectionState(const QString& input);
+    void setDax(bool on);
+    void setSbMonitor(bool on);
+    void setMonGainSb(int gain);
+    void loadMicProfile(const QString& name);
+
+    // ── VOX commands ────────────────────────────────────────────────────────
+    void setVoxEnable(bool on);
+    void setVoxLevel(int level);
+    void setVoxDelay(int delay);
+    void setMicBoost(bool on);
+    void setMicBias(bool on);
+    void setAmCarrierLevel(int level);
+    void setDexp(bool on);
+    void setDexpLevel(int level);
+    void setTxFilterLow(int hz);
+    void setTxFilterHigh(int hz);
+    void setTxFilter(int lowHz, int highHz);
+
+    // ── CW commands ─────────────────────────────────────────────────────────
+    void setCwSpeed(int wpm);
+    void setCwPitch(int hz);
+    void setCwBreakIn(bool on);
+    void setCwDelay(int ms);
+    void setCwSidetone(bool on);
+    void setCwIambic(bool on);
+    void setCwIambicMode(int mode);   // 0=A, 1=B
+    void setCwSwapPaddles(bool on);
+    void setCwlEnabled(bool on);
+    void setMonGainCw(int gain);
+    void setMonPanCw(int pan);
+
+signals:
+    void stateChanged();
+    // Host-side TX profiles: the store to persist (RadioModel writes it to
+    // the radio's feature document) and a list/active/modified change for
+    // the applet's Save button and modified marker.
+    void hostProfileStoreChanged(const QJsonObject& doc);
+    void hostProfileStateChanged();
+    // (rfPowerChanged is declared once below — main already has it for the
+    // external-surface mirror path; backends that set drive through the seam
+    // reuse that same signal rather than a duplicate. #4449 recovery.)
+    // Keying and tune as INTENT rather than as a Flex command string.
+    //
+    // setMox() and startTune() emit "xmit N" / "transmit tune N" through
+    // commandReady, which is a Flex TCP command and reaches a backend with no
+    // command channel not at all. These carry the same intent for backends that
+    // key through IRadioBackend. RadioModel routes them only for non-Flex
+    // families, so Flex keeps its single command and does not key twice.
+    void moxCommandIssued(bool on);
+    void tuneCommandIssued(bool on);
+    void hostModulationChanged(bool on);
+    void hasTunerChanged(bool present);
+    void tuneChanged(bool tuning);
+    void moxChanged(bool mox);
+    // Fires whenever m_transmitting changes — from setMox() (optimistic edge)
+    // OR from setTransmitting() (interlock-driven: CW break-in, VOX, footswitch).
+    // Use this instead of moxChanged() for anything that should track actual TX
+    // state regardless of source (e.g. hardware TX indicator LEDs).
+    void transmittingChanged(bool tx);
+    void atuStateChanged();
+    void profileListChanged();
+    void micStateChanged();
+    void micProfileListChanged();
+    void micInputListChanged();
+    void phoneStateChanged();       // VOX or CW property changed
+    // Fires only when txFilterLow / txFilterHigh actually change.  Use this
+    // instead of phoneStateChanged for slot work that should NOT run on
+    // every VOX/CW/dexp/mic-boost/etc. status update.
+    void txFilterCutoffChanged(int lowHz, int highHz);
+    // The operator asked for a TX passband. OPERATOR INTENT ONLY — applyStatus()
+    // never emits this — so a backend that modulates on this host can bind to it
+    // and drive its own modulator without echoing radio state back as a command
+    // (Principle II). Distinct from txFilterCutoffChanged, which also fires when
+    // a Flex's own status moves the value.
+    void txFilterCommandIssued(int lowHz, int highHz);
+    // The operator moved the MIC slider. OPERATOR INTENT ONLY, for exactly the
+    // reason txFilterCommandIssued carries above: applyStatus() must never emit
+    // this, or a Flex's own `transmit set miclevel=` echo would be handed
+    // straight back to the seam as a fresh command.
+    void micLevelCommandIssued(int level);
+    // The operator moved PROC or its NOR/DX/DX+ level. OPERATOR INTENT ONLY,
+    // for the same reason as txFilterCommandIssued — and here the distinction is
+    // what protects the operator's own work: the client compressor these drive is
+    // shared with the Aetherial strip, and its NOR/DX/DX+ presets overwrite the
+    // strip's threshold/ratio/makeup. Keying the preset write off micStateChanged
+    // instead would let the strip's OWN enable toggle read as an off->on
+    // transition and overwrite the settings the operator had just dialled in
+    // there. applySpeechProcessorState() never emits this.
+    void speechProcessorCommandIssued(bool on, int level);
+    // VOX and the ATU, for the same reason the speech processor has one: the
+    // wire text above IS the command on a Flex and reaches nothing anywhere
+    // else, so a non-Flex backend needs the intent as a signal. Emitted from
+    // the set* / atu* methods only, never from applyStatus() — echoing a status
+    // back at the radio as a command is how a control starts fighting itself.
+    void voxCommandIssued(bool on, int level, int delayMs);
+    void monitorCommandIssued(bool on, int level);
+    void rfPowerCommandIssued(int percent);
+    void tunePowerCommandIssued(int percent);
+    void externalPaCommandIssued(bool enabled);
+    void txCfirCommandIssued(bool enabled);
+    void atuCommandIssued(bool start);
+    // Fires only when cwPitch actually changes. Use this instead of
+    // phoneStateChanged for slot work that should NOT run on every
+    // VOX/CW/dexp/mic-boost/etc. status update (e.g. #4423 KiwiSDR BFO sync).
+    void cwPitchChanged(int hz);
+    void cwSpeedChanged(int wpm);
+    // Operator intent only. Radio status applied through applyStatus() never
+    // emits these, so a CI-V readback cannot loop straight back into a write.
+    void cwPitchCommandIssued(int hz);
+    void cwSpeedCommandIssued(int wpm);
+    void cwBreakInCommandIssued(bool on);
+    void apdStateChanged();
+    void apdSamplerChanged(const QString& txAnt);
+    void apdEqualizerResetReceived();
+    void maxPowerLevelChanged(int maxWatts);
+    // Fire only when RF/tune power actually changes, from either the local
+    // setter or a radio status update. Use these instead of stateChanged()
+    // for anything that mirrors power to an external surface (#4161) — the
+    // radio restores per-band power on QSY, and a coarse stateChanged()
+    // listener cannot tell that apart from any other TX field moving.
+    void rfPowerChanged(int watts);
+    void tunePowerChanged(int watts);
+    void externalPaChanged(bool enabled);
+    void txCfirChanged(bool enabled);
+    // Emitted when the radio reports the TX slice mode (e.g. "FDVU", "FDVL", "USB").
+    // Value is empty string until the first transmit status is received.
+    void txSliceModeChanged(const QString& mode);
+    void commandReady(const QString& cmd);
+    void pttBlocked(const QString& message);
+    // Quindar active-phase signal (#2262).  Emitted on the GUI thread
+    // immediately when intro/outro starts and again when each finishes,
+    // sized from the tone's current duration.  Used by the strip's
+    // QUIN chip to flash bright while a tone is playing — replaces an
+    // earlier 30 Hz poll of ClientQuindarTone::phase().
+    void quindarActiveChanged(bool active);
+
+private:
+    static ATUStatus parseAtuTuneStatus(const QString& s);
+    bool isPhoneModeForQuindar() const;
+    bool runPttPreflight(PttSource source, bool resyncMoxOnBlock = true);
+    void cancelPendingQuindarOff();
+    void dispatchMoxOff();
+
+    // PTT coordinator state (#2262)
+    class ClientQuindarTone* m_quindarTone{nullptr};
+    TxModeGetter             m_txModeGetter;
+    PttPreflight             m_pttPreflight;
+    QTimer*                  m_pendingMoxOffTimer{nullptr};
+    bool                     m_quindarOutroInFlight{false};
+    PttOffHook               m_pttOffHook;
+
+    // APD state
+    bool m_apdEnabled{false};
+    bool m_apdConfigurable{false};
+    bool m_apdEqActive{false};
+    QHash<QString, ApdSampler> m_apdSamplers;  // keyed by ANT1/ANT2/XVTA/XVTB
+
+    // Transmit state
+    int    m_rfPower{100};
+    bool   m_hostModulation{false};
+    bool   m_hasTuner{true};
+    int    m_tunePower{10};
+    bool   m_externalPaEnabled{false};
+    bool   m_txCfirEnabled{true};
+    bool   m_tune{false};
+    bool   m_mox{false};
+    double m_transmitFreq{0.0};   // MHz — last reported "transmit freq=..."
+    bool m_transmitting{false};
+
+    // Mic / monitor / processor state
+    QString m_micSelection{"MIC"};
+    int     m_micLevel{50};
+    bool    m_micAcc{false};
+    bool    m_speechProcEnable{false};
+    int     m_speechProcLevel{0};
+    bool    m_companderOn{false};
+    int     m_companderLevel{0};
+    bool    m_daxOn{false};
+    bool    m_sbMonitor{false};
+    int     m_monGainSb{50};
+
+    // Source of the currently-/last-initiated key-up (see activePttSource()).
+    PttSource m_activePttSource{PttSource::Mox};
+
+    // VOX / phone state
+    bool m_voxEnable{false};
+    int  m_voxLevel{50};
+    int  m_voxDelay{50};      // raw 0–100, actual ms = value × 20
+    bool m_micBoost{false};
+    bool m_micBias{false};
+    bool m_metInRx{false};
+    bool m_syncCwx{true};
+    int  m_amCarrierLevel{48};  // 0–100
+    bool m_dexpOn{false};       // downward expander (noise gate)
+    int  m_dexpLevel{0};        // noise gate level (0–100)
+    int  m_txFilterLow{50};     // TX filter low cut (Hz)
+    int  m_txFilterHigh{3300};  // TX filter high cut (Hz)
+
+    // CW state
+    int  m_cwSpeed{20};       // 5–100 WPM
+    int  m_cwPitch{600};      // 100–6000 Hz
+    bool m_cwBreakIn{false};
+    int  m_cwDelay{500};      // 0–2000 ms
+    bool m_cwSidetone{true};
+    bool m_cwIambic{true};
+    int  m_cwIambicMode{0};   // 0=A, 1=B
+    bool m_cwSwapPaddles{false};
+    bool m_cwlEnabled{false};
+    int  m_monGainCw{50};
+    int  m_monPanCw{50};
+
+    // Interlock / TX settings
+    int     m_accTxDelay{0};
+    int     m_tx1Delay{0};
+    int     m_tx2Delay{0};
+    int     m_tx3Delay{0};
+    int     m_txDelay{0};
+    int     m_interlockTimeout{0};
+    int     m_accTxReqPolarity{0};
+    int     m_rcaTxReqPolarity{0};
+    int     m_maxPowerLevel{100};
+    QString m_tuneMode{"single_tone"};
+    QString m_txSliceMode;   // empty until first transmit status; "FDVU", "FDVL", "USB", etc.
+    bool    m_showTxInWaterfall{false};
+
+    // ATU state
+    bool      m_atuEnabled{false};
+    ATUStatus m_atuStatus{ATUStatus::None};
+    bool      m_memoriesEnabled{false};
+    bool      m_usingMemory{false};
+
+    // TX profiles
+    QStringList m_profileList;
+    QString     m_activeProfile;
+
+    // Host-side TX profiles (see the public block above)
+    void applyHostProfile(const HostTxProfile& profile);
+    void noteHostValuesCommanded();
+    void reconcileHostProfile();
+    void refreshHostProfileList();
+    const HostTxProfile* findHostProfile(const QString& name) const;
+    bool m_hostProfilesEnabled{false};
+    QList<HostTxProfile> m_hostProfiles;
+    HostTxProfile m_hostWorking;          // last commanded values, name = active profile
+    bool m_hostWorkingValid{false};
+    // The last backend answer that differed from the working copy. A
+    // divergence is re-asserted once; the same answer a second time is
+    // the backend stepping the value itself and is adopted.
+    HostTxProfile m_hostLastDivergence;
+    bool m_hostLastDivergenceValid{false};
+    bool m_hostProfileModified{false};    // operator edited since load/save
+    bool m_hostApplying{false};
+
+    // Mic profiles
+    QStringList m_micProfileList;
+    QString     m_activeMicProfile;
+    QStringList m_micInputList;
+};
+
+} // namespace AetherSDR

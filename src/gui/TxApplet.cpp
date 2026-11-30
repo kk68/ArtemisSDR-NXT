@@ -1,0 +1,1129 @@
+#include "TxApplet.h"
+#include "AtuPreTuneDialog.h"
+#include "ScopedChildWidget.h"
+#include "GuardedSlider.h"
+#include "ComboStyle.h"
+#include "HGauge.h"
+#include "Theme.h"
+#include "core/TxKeyingMarker.h"
+#include "models/RadioModel.h"
+#include "models/TransmitModel.h"
+#include "models/TunerModel.h"
+
+#include <QAction>
+#include <QPushButton>
+#include <QLabel>
+#include <initializer_list>
+#include <QMenu>
+#include <QMessageBox>
+#include <QInputDialog>
+#include <QLineEdit>
+#include <QSlider>
+#include <QComboBox>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QGridLayout>
+#include <QSignalBlocker>
+#include <cmath>
+#include "core/ThemeManager.h"
+
+namespace AetherSDR {
+
+// MOX idle "this is the transmit button" accent — amber border/text, distinct
+// from the neutral btnStyle of its TUNE/ATU/MEM neighbors (#3663).  Tokenized
+// (color.tx.mox.*) so the accent is editable in the Theme Editor, mirroring the
+// waterfall LIVE chip (#3761).  Shared between construction and the moxChanged
+// return-to-idle branch so the two can't drift; background / hover-background /
+// disabled colors stay literal (structural, shared with the neighbor buttons).
+static const char* const kMoxIdleStyle =
+    "QPushButton { background: #1a3a5a; border: 1px solid {{color.tx.mox.border}}; "
+    "border-radius: 3px; color: {{color.tx.mox.text}}; font-size: 10px; font-weight: bold; "
+    "padding: 2px; }"
+    "QPushButton:hover { background: #204060; border: 1px solid {{color.tx.mox.border.hover}}; "
+    "color: {{color.tx.mox.text.hover}}; }"
+    "QPushButton:disabled { background-color: #1a1a2a; color: #556070; "
+    "border: 1px solid #2a3040; }";
+
+
+
+// ── Styled indicator label (small coloured-dot + text) ──────────────────────
+
+static QLabel* makeIndicator(const QString& text)
+{
+    auto* lbl = new QLabel(text);
+    AetherSDR::ThemeManager::instance().applyStyleSheet(lbl, "QLabel { color: {{color.meter.bar.fill}}; font-size: 9px; font-weight: bold; }");
+    lbl->setAlignment(Qt::AlignCenter);
+    return lbl;
+}
+
+static void setIndicatorActive(QLabel* lbl, bool active, const QColor& color = QColor(0x00, 0xc0, 0x40))
+{
+    if (active) {
+        lbl->setStyleSheet(
+            QString("QLabel { color: %1; font-size: 9px; font-weight: bold; }").arg(color.name()));
+    } else {
+        AetherSDR::ThemeManager::instance().applyStyleSheet(lbl, "QLabel { color: {{color.meter.bar.fill}}; font-size: 9px; font-weight: bold; }");
+    }
+}
+
+// ── Compact slider row: "Label:  [slider] value" ────────────────────────────
+
+static QString percentText(int value)
+{
+    return QStringLiteral("%1%").arg(value);
+}
+
+// ── TxApplet ────────────────────────────────────────────────────────────────
+
+TxApplet::TxApplet(QWidget* parent)
+    : QWidget(parent)
+{
+    theme::setContainer(this, QStringLiteral("applet/tx"));
+    // Slider fill at applet/tx scope — the scope override gets applied
+    // via this applet-level stylesheet (Qt QSS cascades to descendants;
+    // resolveFor() picks up applet/tx → applet → root and finds the
+    // {color.red.500} alias).
+    AetherSDR::ThemeManager::instance().applyStyleSheet(this,
+        "QSlider::sub-page:horizontal { background: {{color.slider.foreground}}; }"
+        "QSlider::sub-page:vertical   { background: {{color.slider.foreground}}; }");
+    hide();
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    buildUI();
+
+    // PEP peak-hold ballistics — 50 ms tick advances decay after the 2 s
+    // hold window, matching SmartSDR's peak-hold bar and the RX S-meter
+    // peak-hold pattern in SMeterWidget. (#2561)
+    m_peakTick.setInterval(50);
+    connect(&m_peakTick, &QTimer::timeout, this, [this]() {
+        if (!m_peakHoldRunning) {
+            m_peakTick.stop();
+            return;
+        }
+        const qint64 elapsedMs = m_peakHoldTimer.elapsed();
+        constexpr qint64 kHoldMs = 2000;
+        if (elapsedMs <= kHoldMs)
+            return;
+        // After the hold, decay the peak toward the current smoothed value
+        // at a rate scaled to the gauge full-scale so the visual feel
+        // (~2.5 s from peak to floor) stays consistent across barefoot
+        // (120 W gauge) and Aurora 500 W exciter (600 W gauge).  Set by
+        // setPowerScale; defaults to the barefoot 48 W/s.
+        const float decaySecs = static_cast<float>(elapsedMs - kHoldMs) / 1000.0f;
+        const float decayed = m_peakDecayStart - m_peakDecayWattsPerSec * decaySecs;
+        if (decayed <= m_smoothedPower) {
+            m_peakPower = m_smoothedPower;
+            m_peakHoldRunning = false;
+            m_peakTick.stop();
+        } else {
+            m_peakPower = decayed;
+        }
+        static_cast<HGauge*>(m_fwdGauge)->setPeakValue(m_peakPower);
+    });
+}
+
+void TxApplet::buildUI()
+{
+    auto* outer = new QVBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+
+    // Body with margins
+    auto* body = new QWidget;
+    auto* vbox = new QVBoxLayout(body);
+    vbox->setContentsMargins(4, 2, 8, 2);
+    vbox->setSpacing(2);
+
+    // ── Forward Power gauge (0–120 W, red > 100 W) ─────────────────────────
+    m_fwdGauge = new HGauge(0.0f, 120.0f, 100.0f, "RF Pwr", "W",
+        {{0, "0"}, {40, "40"}, {80, "80"}, {100, "100"}, {120, "120"}},
+        this, 80.0f);
+    m_fwdGauge->setAccessibleName("Forward power gauge");
+    m_fwdGauge->setAccessibleDescription("RF forward power in watts");
+    // Mouse-over readout: exact watts, so the operator isn't left estimating
+    // between the 40 W tick marks while transmitting. (#3936)
+    static_cast<HGauge*>(m_fwdGauge)->setHoverValueFormatter([](float v) {
+        return QStringLiteral("%1 W").arg(QString::number(std::lround(v)));
+    });
+    static_cast<HGauge*>(m_fwdGauge)->setHoverValuePopupEnabled(true);
+    vbox->addWidget(m_fwdGauge);
+
+    // ── SWR gauge (1.0–3.0, red > 2.5) ─────────────────────────────────────
+    m_swrGauge = new HGauge(1.0f, 3.0f, 2.5f, "SWR", "",
+        {{1.0f, "1"}, {1.5f, "1.5"}, {2.5f, "2.5"}, {3.0f, "3"}},
+        this, 2.0f);
+    m_swrGauge->setAccessibleName("SWR gauge");
+    m_swrGauge->setAccessibleDescription("Standing wave ratio");
+    // Mouse-over readout: exact ratio in the conventional N.N:1 form.
+    static_cast<HGauge*>(m_swrGauge)->setHoverValueFormatter([](float v) {
+        return QStringLiteral("%1:1").arg(QString::number(v, 'f', 2));
+    });
+    static_cast<HGauge*>(m_swrGauge)->setHoverValuePopupEnabled(true);
+    vbox->addWidget(m_swrGauge);
+
+    // ── RF Power slider ─────────────────────────────────────────────────────
+    {
+        auto* row = new QHBoxLayout;
+        row->setSpacing(4);
+        auto* label = new QLabel("RF Power:");
+        AetherSDR::ThemeManager::instance().applyStyleSheet(label, "QLabel { color: {{color.text.secondary}}; font-size: 10px; }");
+        label->setFixedWidth(62);
+        row->addWidget(label);
+
+        m_rfPowerSlider = new GuardedSlider(Qt::Horizontal);
+        m_rfPowerSlider->setRange(0, 100);
+        m_rfPowerSlider->setDragValueFormatter(percentText);
+        applyPrimarySliderStyle(m_rfPowerSlider);
+        m_rfPowerSlider->setAccessibleName("RF power");
+        m_rfPowerSlider->setAccessibleDescription("Transmit RF power level, 0 to 100 percent of maximum");
+        row->addWidget(m_rfPowerSlider, 1);
+
+        m_rfPowerLabel = new QLabel("100");
+        AetherSDR::ThemeManager::instance().applyStyleSheet(m_rfPowerLabel, "QLabel { color: {{color.text.primary}}; font-size: 10px; }");
+        m_rfPowerLabel->setFixedWidth(30);
+        m_rfPowerLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        row->addWidget(m_rfPowerLabel);
+        vbox->addLayout(row);
+    }
+
+    // ── Tune Power slider ───────────────────────────────────────────────────
+    {
+        auto* row = new QHBoxLayout;
+        row->setSpacing(4);
+        auto* label = new QLabel("Tune Pwr:");
+        AetherSDR::ThemeManager::instance().applyStyleSheet(label, "QLabel { color: {{color.text.secondary}}; font-size: 10px; }");
+        label->setFixedWidth(62);
+        row->addWidget(label);
+
+        m_tunePowerSlider = new GuardedSlider(Qt::Horizontal);
+        m_tunePowerSlider->setRange(0, 100);
+        m_tunePowerSlider->setDragValueFormatter(percentText);
+        applyPrimarySliderStyle(m_tunePowerSlider);
+        m_tunePowerSlider->setAccessibleName("Tune power");
+        m_tunePowerSlider->setAccessibleDescription("Tune carrier power level, 0 to 100 percent of maximum");
+        row->addWidget(m_tunePowerSlider, 1);
+
+        m_tunePowerLabel = new QLabel("10");
+        AetherSDR::ThemeManager::instance().applyStyleSheet(m_tunePowerLabel, "QLabel { color: {{color.text.primary}}; font-size: 10px; }");
+        m_tunePowerLabel->setFixedWidth(30);
+        m_tunePowerLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        row->addWidget(m_tunePowerLabel);
+        vbox->addLayout(row);
+    }
+
+    // ── Profile dropdown + Success/Byp/Mem indicators (same row) ────────────
+    {
+        auto* row = new QHBoxLayout;
+        row->setSpacing(4);
+
+        m_profileCombo = new GuardedComboBox;
+        AetherSDR::applyComboStyle(m_profileCombo);
+        m_profileCombo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        m_profileCombo->setAccessibleName("TX profile");
+        m_profileCombo->setAccessibleDescription("Select transmit profile");
+        row->addWidget(m_profileCombo, 1);  // 1 out of 2 = 50%
+
+        // Host-side profiles: a modified marker and a Save button, hidden
+        // for a radio that keeps its own profiles (Flex loads/saves there).
+        m_profileDirtyLbl = new QLabel(QStringLiteral("*"));
+        m_profileDirtyLbl->setToolTip(tr("TX profile changed since it was last saved"));
+        m_profileDirtyLbl->setAccessibleName("TX profile modified");
+        m_profileDirtyLbl->hide();
+        row->addWidget(m_profileDirtyLbl);
+        m_profileSaveBtn = new QPushButton(tr("SAVE"));
+        applyToggleButtonStyle(m_profileSaveBtn, ToggleTribe::Accent);
+        m_profileSaveBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        m_profileSaveBtn->setMinimumWidth(44);
+        m_profileSaveBtn->setFixedHeight(22);
+        m_profileSaveBtn->setAccessibleName("Save TX profile");
+        m_profileSaveBtn->setAccessibleDescription(
+            "Save the current TX filter, mic, processor and monitor settings to the selected profile");
+        m_profileSaveBtn->setToolTip(tr("Save the current TX filter cut, mic gain, processor and monitor "
+                                        "settings to the selected profile. Right-click for Save As, "
+                                        "Rename and Delete."));
+        m_profileSaveBtn->setContextMenuPolicy(Qt::CustomContextMenu);
+        m_profileSaveBtn->hide();
+        connect(m_profileSaveBtn, &QPushButton::clicked, this, &TxApplet::saveHostProfile);
+        connect(m_profileSaveBtn, &QPushButton::customContextMenuRequested,
+                this, &TxApplet::showHostProfileMenu);
+        row->addWidget(m_profileSaveBtn);
+
+        m_successInd = makeIndicator("Success");
+        m_bypInd     = makeIndicator("Byp");
+        m_memInd     = makeIndicator("Mem");
+        auto* indRow = new QHBoxLayout;
+        indRow->setSpacing(0);
+        indRow->addWidget(m_successInd);
+        indRow->addWidget(m_bypInd);
+        indRow->addWidget(m_memInd);
+        row->addLayout(indRow, 1);  // 1 out of 2 = 50%
+        vbox->addLayout(row);
+    }
+
+    // ── TUNE / MOX / ATU / MEM buttons ──────────────────────────────────────
+    {
+        auto* row = new QGridLayout;
+        row->setHorizontalSpacing(4);
+        row->setVerticalSpacing(3);
+
+        const char* btnStyle =
+            "QPushButton { background: #1a3a5a; border: 1px solid #205070; "
+            "border-radius: 3px; color: #c8d8e8; font-size: 10px; font-weight: bold; "
+            "padding: 2px; }"
+            "QPushButton:hover { background: #204060; }"
+            "QPushButton:disabled { background-color: #1a1a2a; color: #556070; "
+            "border: 1px solid #2a3040; }";
+
+        m_tuneBtn = new QPushButton("TUNE");
+        markTxKeying(m_tuneBtn);   // emits a tune carrier — keys TX (#3646)
+        m_tuneBtn->setStyleSheet(btnStyle);
+        m_tuneBtn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
+        m_tuneBtn->setMinimumWidth(54);
+        m_tuneBtn->setFixedHeight(22);
+        m_tuneBtn->setAccessibleName("Tune");
+        m_tuneBtn->setAccessibleDescription("Start or stop tune carrier");
+        // Right-click picks the carrier shape (Mono Tone / Two Tone) for
+        // the next tune cycle.  Transient one-shot — no AppSettings write.
+        m_tuneBtn->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(m_tuneBtn, &QPushButton::customContextMenuRequested,
+                this, &TxApplet::showTuneContextMenu);
+        row->addWidget(m_tuneBtn, 0, 0);
+
+        m_moxBtn = new QPushButton("MOX");
+        markTxKeying(m_moxBtn);    // manual transmit (PTT) — keys TX (#3646)
+        AetherSDR::ThemeManager::instance().applyStyleSheet(m_moxBtn, kMoxIdleStyle);
+        m_moxBtn->setCheckable(true);
+        m_moxBtn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
+        m_moxBtn->setMinimumWidth(54);
+        m_moxBtn->setFixedHeight(22);
+        m_moxBtn->setAccessibleName("MOX transmit");
+        m_moxBtn->setAccessibleDescription("Toggle manual transmit on or off");
+        row->addWidget(m_moxBtn, 0, 1);
+
+        m_atuBtn = new QPushButton("ATU");
+        markTxKeying(m_atuBtn);    // starts ATU tune — keys TX (#3646)
+        m_atuBtn->setStyleSheet(btnStyle);
+        m_atuBtn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
+        m_atuBtn->setMinimumWidth(54);
+        m_atuBtn->setFixedHeight(22);
+        m_atuBtn->setAccessibleName("ATU tune");
+        m_atuBtn->setAccessibleDescription("Start automatic antenna tuner");
+        // Right-click on the ATU button exposes the pre-tune sweep and
+        // Clear ATU Memories actions. Matches SmartSDR Windows's hidden
+        // right-click menu on this button. (#2624)
+        m_atuBtn->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(m_atuBtn, &QPushButton::customContextMenuRequested,
+                this, &TxApplet::showAtuContextMenu);
+        row->addWidget(m_atuBtn, 0, 2);
+
+        m_memBtn = new QPushButton("MEM");
+        m_memBtn->setStyleSheet(btnStyle);
+        m_memBtn->setCheckable(true);
+        m_memBtn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
+        m_memBtn->setMinimumWidth(54);
+        m_memBtn->setFixedHeight(22);
+        m_memBtn->setAccessibleName("ATU memories");
+        m_memBtn->setAccessibleDescription("Toggle ATU memory recall");
+        row->addWidget(m_memBtn, 1, 0);
+
+        m_externalPaBtn = new QPushButton("xPA");
+        // This is an armed/high-consequence preference, so use the canonical
+        // warning toggle. The first implementation reused a plain push-button
+        // style with no :checked rule: the value changed but the button looked
+        // identical, making it appear impossible to enable or disable.
+        applyToggleButtonStyle(m_externalPaBtn, ToggleTribe::Warning);
+        m_externalPaBtn->setCheckable(true);
+        m_externalPaBtn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
+        m_externalPaBtn->setMinimumWidth(62);
+        m_externalPaBtn->setFixedHeight(22);
+        m_externalPaBtn->setAccessibleName("External power amplifier enable");
+        m_externalPaBtn->setAccessibleDescription(
+            "Enable the external amplifier control for the next transmit session");
+        m_externalPaBtn->setToolTip(
+            "External PA: applied safely at the next MOX or TUNE boundary");
+        m_externalPaBtn->hide();
+        connect(m_externalPaBtn, &QPushButton::toggled, this, [this](bool on) {
+            if (!m_updatingFromModel && m_model) {
+                m_model->setExternalPaEnabled(on);
+            }
+        });
+        row->addWidget(m_externalPaBtn, 1, 1);
+
+        m_txCfirBtn = new QPushButton("CFIR ON");
+        applyToggleButtonStyle(m_txCfirBtn, ToggleTribe::Success);
+        m_txCfirBtn->setCheckable(true);
+        m_txCfirBtn->setChecked(true);
+        m_txCfirBtn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
+        m_txCfirBtn->setMinimumWidth(68);
+        m_txCfirBtn->setFixedHeight(22);
+        m_txCfirBtn->setAccessibleName("Transmit reconstruction filter");
+        m_txCfirBtn->setAccessibleDescription(
+            "Enable the WDSP transmit CFIR reconstruction filter");
+        m_txCfirBtn->setToolTip(
+            "TX CFIR enabled (Artemis default). ALC: 10 ms / +3 dB; "
+            "leveler: 100 ms / +15 dB. Changes apply while TX is idle.");
+        m_txCfirBtn->hide();
+        connect(m_txCfirBtn, &QPushButton::toggled, this, [this](bool on) {
+            m_txCfirBtn->setText(on ? QStringLiteral("CFIR ON")
+                                    : QStringLiteral("CFIR OFF"));
+            if (!m_updatingFromModel && m_model) {
+                m_model->setTxCfirEnabled(on);
+            }
+        });
+        row->addWidget(m_txCfirBtn, 1, 2);
+
+        // ── PureSignal row (Thetis: PS-A, 2TON, FB/Correct) ───────────────
+        m_psBtn = new QPushButton("PS");
+        applyToggleButtonStyle(m_psBtn, ToggleTribe::Success);
+        m_psBtn->setCheckable(true);
+        m_psBtn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
+        m_psBtn->setMinimumWidth(54);
+        m_psBtn->setFixedHeight(22);
+        m_psBtn->setAccessibleName("PureSignal");
+        m_psBtn->setToolTip("PureSignal: calibrate and correct the amplifier whenever keyed with modulation (MOX or 2TONE)");
+        m_psBtn->hide();
+        connect(m_psBtn, &QPushButton::toggled, this, [this](bool on) {
+            if (!m_updatingFromModel && m_radioModel) {
+                m_radioModel->invokeBackendExtension(
+                    QStringLiteral("anan"), QStringLiteral("pureSignal"), 0,
+                    QVariantMap{{QStringLiteral("enabled"), on}});
+            }
+        });
+        row->addWidget(m_psBtn, 2, 0);
+
+        m_twoToneBtn = new QPushButton("2TONE");
+        markTxKeying(m_twoToneBtn);   // keys TX with the two-tone test signal
+        m_twoToneBtn->setStyleSheet(btnStyle);
+        m_twoToneBtn->setCheckable(true);
+        m_twoToneBtn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
+        m_twoToneBtn->setMinimumWidth(54);
+        m_twoToneBtn->setFixedHeight(22);
+        m_twoToneBtn->setAccessibleName("Two-tone tune");
+        m_twoToneBtn->setToolTip("Key the transmitter with a 700 + 1900 Hz two-tone test signal at Tune Pwr (Thetis 2TON); with PS on, this is the calibration stimulus");
+        m_twoToneBtn->hide();
+        connect(m_twoToneBtn, &QPushButton::toggled, this, [this](bool on) {
+            if (m_updatingFromModel || !m_model) return;
+            if (on) {
+                m_model->startTwoToneTune();
+            } else {
+                m_model->stopTune();
+                m_model->setTuneMode(QStringLiteral("single_tone"));
+            }
+        });
+        row->addWidget(m_twoToneBtn, 2, 1);
+
+        m_psBadge = new QLabel("PS off");
+        m_psBadge->setAlignment(Qt::AlignCenter);
+        m_psBadge->setFixedHeight(22);
+        m_psBadge->setMinimumWidth(96);
+        m_psBadge->setToolTip("PureSignal feedback: red none, yellow weak, green good, blue too strong; 'low drive' when the mic is not reaching the peaks the calibrator needs; 'Correct' plus the settled feedback attenuation while a fit is applied");
+        m_psBadge->setStyleSheet("QLabel { background: #1a1a2a; border: 1px solid #2a3040; border-radius: 3px; color: #556070; font-size: 10px; font-weight: bold; }");
+        m_psBadge->hide();
+        row->addWidget(m_psBadge, 2, 2);
+
+        row->setColumnStretch(0, 1);
+        row->setColumnStretch(1, 1);
+        row->setColumnStretch(2, 1);
+
+        vbox->addLayout(row);
+    }
+
+    // ── APD button + Active / Cal / Avail indicators ────────────────────────
+    {
+        auto* row = new QHBoxLayout;
+        row->setSpacing(4);
+
+        m_apdBtn = new QPushButton("APD");
+        m_apdBtn->setCheckable(true);
+        m_apdBtn->setFixedHeight(22);
+        m_apdBtn->setAccessibleName("APD pre-distortion");
+        m_apdBtn->setAccessibleDescription("Toggle adaptive pre-distortion");
+        m_apdBtn->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        AetherSDR::ThemeManager::instance().applyStyleSheet(m_apdBtn, "QPushButton { background: {{color.background.2}}; border: 1px solid {{color.background.2}}; "
+            "border-radius: 3px; color: {{color.text.primary}}; font-size: 10px; font-weight: bold; }"
+            "QPushButton:checked { background: #006030; border: 1px solid #008040; color: {{color.text.primary}}; }"
+            "QPushButton:hover { background: {{color.background.1}}; }");
+        row->addWidget(m_apdBtn, 2);  // 40%
+
+        // Inset container for ATU status words (styled like RIT/XIT readout)
+        auto* inset = new QWidget;
+        inset->setFixedHeight(22);
+        inset->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        inset->setObjectName("atuInset");
+        AetherSDR::ThemeManager::instance().applyStyleSheet(inset, "#atuInset { background: {{color.background.0}}; border: 1px solid {{color.background.1}}; border-radius: 3px; }"
+            "#atuInset QLabel { border: none; background: transparent; }");
+        auto* insetLayout = new QHBoxLayout(inset);
+        insetLayout->setContentsMargins(4, 0, 4, 0);
+        insetLayout->setSpacing(2);
+
+        m_activeInd = makeIndicator("Active");
+        m_calInd    = makeIndicator("Cal");
+        m_availInd  = makeIndicator("Avail");
+        // Larger font for status words inside the inset
+        const QString indStyle =
+            "QLabel { color: #405060; font-size: 11px; font-weight: bold; background: transparent; }";
+        m_activeInd->setStyleSheet(indStyle);
+        m_calInd->setStyleSheet(indStyle);
+        m_availInd->setStyleSheet(indStyle);
+
+        insetLayout->addWidget(m_activeInd);
+        insetLayout->addWidget(m_calInd);
+        insetLayout->addWidget(m_availInd);
+
+        row->addWidget(inset, 3);  // 60%
+
+        m_apdRow = new QWidget;
+        m_apdRow->setLayout(row);
+        vbox->addWidget(m_apdRow);
+        // Apply the initial state instead of leaving the row in QWidget's
+        // default-visible state. m_apdConfigurable starts false — no radio has
+        // said otherwise — and until this call neither of updateApdVisibility()'s
+        // two inputs had fired, so a cold launch showed a live-looking APD button
+        // and Active/Cal/Avail indicators with nothing behind them. That also made
+        // cold start disagree with post-disconnect, where resetState() clears
+        // apdConfigurable and the row correctly goes away.
+        updateApdVisibility();
+    }
+
+    outer->addWidget(body);
+
+    // ── Slider → label + command connections ────────────────────────────────
+    connect(m_rfPowerSlider, &QSlider::valueChanged, this, [this](int v) {
+        m_rfPowerLabel->setText(QString::number(v));
+        if (!m_updatingFromModel && m_model)
+            m_model->setRfPower(v);
+    });
+    connect(m_rfPowerSlider, &QSlider::sliderReleased,
+            this, &TxApplet::syncFromModel);
+    connect(m_tunePowerSlider, &QSlider::valueChanged, this, [this](int v) {
+        m_tunePowerLabel->setText(QString::number(v));
+        if (!m_updatingFromModel && m_model)
+            m_model->setTunePower(v);
+    });
+    connect(m_tunePowerSlider, &QSlider::sliderReleased,
+            this, &TxApplet::syncFromModel);
+
+    // Profile dropdown → load command
+    connect(m_profileCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, [this](int /*idx*/) {
+        if (!m_updatingFromModel && m_model) {
+            const QString name = m_profileCombo->currentText();
+            if (!name.isEmpty())
+                m_model->loadProfile(name);
+        }
+    });
+
+    // TUNE button — toggle tune
+    connect(m_tuneBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_model) return;
+        if (m_model->isTuning())
+            m_model->stopTune();
+        else
+            m_model->startTune();
+    });
+
+    // MOX button — toggle transmit.  Routes through requestPttOn/Off so
+    // the Quindar tone coordinator (#2262) can run intro/outro tones on
+    // phone modes when enabled.  Falls through to setMox() when Quindar
+    // is disabled or the active TX slice isn't on a phone mode.
+    connect(m_moxBtn, &QPushButton::toggled, this, [this](bool on) {
+        if (m_updatingFromModel || !m_model) return;
+        if (on)
+            m_model->requestPttOn(TransmitModel::PttSource::Mox);
+        else
+            m_model->requestPttOff(TransmitModel::PttSource::Mox);
+    });
+
+    // ATU button — toggle between tune and bypass.
+    //   First click on a fresh slice → start tune cycle
+    //   Second click while tuner holds a Successful/OK match at the SAME
+    //     freq we tuned at → switch to bypass
+    //   Click after any freq change → start a fresh tune cycle even if the
+    //     prior status was Successful/OK
+    // Mirrors SmartSDR's per-frequency toggle. (#1993)
+    connect(m_atuBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_model) return;
+        const auto status = m_model->atuStatus();
+        const bool tuned = (status == ATUStatus::Successful || status == ATUStatus::OK);
+        const double curFreq = m_model->transmitFreq();
+        const bool sameFreq = (m_atuTunedFreqMhz > 0.0
+                               && std::abs(curFreq - m_atuTunedFreqMhz) < 1e-6);
+        if (tuned && sameFreq)
+            m_model->atuBypass();
+        else
+            m_model->atuStart();
+    });
+
+    // MEM button — toggle ATU memories
+    connect(m_memBtn, &QPushButton::toggled, this, [this](bool on) {
+        if (!m_updatingFromModel && m_model)
+            m_model->setAtuMemories(on);
+    });
+}
+
+void TxApplet::setExternalPaControlAvailable(bool available)
+{
+    if (m_externalPaBtn) {
+        m_externalPaBtn->setVisible(available);
+    }
+}
+
+void TxApplet::setTxCfirControlAvailable(bool available)
+{
+    if (m_txCfirBtn) {
+        m_txCfirBtn->setVisible(available);
+    }
+}
+
+void TxApplet::setPureSignalControlAvailable(bool available)
+{
+    for (QWidget* w : std::initializer_list<QWidget*>{m_psBtn, m_twoToneBtn, m_psBadge}) {
+        if (w) w->setVisible(available);
+    }
+}
+
+void TxApplet::setTransmitModel(TransmitModel* model)
+{
+    if (m_model == model) return;
+    m_model = model;
+    if (!m_model) return;
+
+    // Transmit state changes → update sliders, tune button
+    connect(m_model, &TransmitModel::stateChanged, this, &TxApplet::syncFromModel);
+    connect(m_model, &TransmitModel::externalPaChanged, this, [this](bool on) {
+        m_updatingFromModel = true;
+        const QSignalBlocker blocker(m_externalPaBtn);
+        m_externalPaBtn->setChecked(on);
+        m_externalPaBtn->setText(on ? QStringLiteral("xPA ON")
+                                    : QStringLiteral("xPA"));
+        m_externalPaBtn->setToolTip(on
+            ? tr("External PA enabled for the next MOX or TUNE session")
+            : tr("External PA disabled"));
+        m_updatingFromModel = false;
+    });
+    connect(m_model, &TransmitModel::txCfirChanged, this, [this](bool on) {
+        m_updatingFromModel = true;
+        const QSignalBlocker blocker(m_txCfirBtn);
+        m_txCfirBtn->setChecked(on);
+        m_txCfirBtn->setText(on ? QStringLiteral("CFIR ON")
+                                : QStringLiteral("CFIR OFF"));
+        m_updatingFromModel = false;
+    });
+
+    // Tune state → red button
+    connect(m_model, &TransmitModel::tuneChanged, this, [this](bool tuning) {
+        // The 2TONE button mirrors a two-tone TUNE; a plain TUNE leaves it up.
+        if (m_twoToneBtn) {
+            m_updatingFromModel = true;
+            m_twoToneBtn->setChecked(tuning
+                && m_model->tuneMode().compare(QLatin1String("two_tone"), Qt::CaseInsensitive) == 0);
+            m_updatingFromModel = false;
+        }
+    });
+    connect(m_model, &TransmitModel::tuneChanged, this, [this](bool tuning) {
+        if (tuning) {
+            AetherSDR::ThemeManager::instance().applyStyleSheet(m_tuneBtn, "QPushButton { background: #cc2222; border: 1px solid {{color.accent.danger}}; "
+                "border-radius: 3px; color: {{color.text.primary}}; font-size: 10px; font-weight: bold; "
+                "padding: 2px; }");
+            m_tuneBtn->setText("TUNING...");
+        } else {
+            AetherSDR::ThemeManager::instance().applyStyleSheet(m_tuneBtn, "QPushButton { background: {{color.background.2}}; border: 1px solid {{color.background.2}}; "
+                "border-radius: 3px; color: {{color.text.primary}}; font-size: 10px; font-weight: bold; "
+                "padding: 2px; }"
+                "QPushButton:hover { background: {{color.background.1}}; }");
+            m_tuneBtn->setText("TUNE");
+        }
+    });
+
+    // MOX / transmit state → red button
+    connect(m_model, &TransmitModel::moxChanged, this, [this](bool tx) {
+        m_updatingFromModel = true;
+        m_moxBtn->setChecked(tx);
+        // Both branches go through applyStyleSheet so the tracked template
+        // matches the current visual state — otherwise a Theme Editor change
+        // mid-transmit would re-resolve the stale idle template over the red.
+        // Active red stays literal (byte-identical to the prior appearance).
+        if (tx) {
+            AetherSDR::ThemeManager::instance().applyStyleSheet(m_moxBtn,
+                "QPushButton { background: #cc2222; border: 1px solid #ff4444; "
+                "border-radius: 3px; color: #ffffff; font-size: 10px; font-weight: bold; "
+                "padding: 2px; }");
+        } else {
+            AetherSDR::ThemeManager::instance().applyStyleSheet(m_moxBtn, kMoxIdleStyle);
+        }
+        m_updatingFromModel = false;
+    });
+
+    // ATU state changes → indicators
+    connect(m_model, &TransmitModel::atuStateChanged, this, &TxApplet::syncAtuIndicators);
+
+    // APD button + indicators
+    connect(m_apdBtn, &QPushButton::toggled, this, [this](bool on) {
+        if (!m_updatingFromModel && m_model)
+            m_model->setApdEnabled(on);
+    });
+    connect(m_model, &TransmitModel::apdStateChanged, this, [this] {
+        m_updatingFromModel = true;
+        m_apdBtn->setChecked(m_model->apdEnabled());
+        m_updatingFromModel = false;
+        syncAtuIndicators();  // also refreshes APD indicators
+    });
+
+    // Host-side profiles: Save button visibility, modified marker, selection
+    connect(m_model, &TransmitModel::hostProfileStateChanged,
+            this, &TxApplet::syncHostProfileControls);
+
+    // Profile list changes → populate combo
+    connect(m_model, &TransmitModel::profileListChanged, this, [this]() {
+        m_updatingFromModel = true;
+        const QSignalBlocker blocker(m_profileCombo);
+        m_profileCombo->clear();
+        m_profileCombo->addItems(m_model->profileList());
+        // Select current profile if known
+        if (!m_model->activeProfile().isEmpty()) {
+            int idx = m_profileCombo->findText(m_model->activeProfile());
+            if (idx >= 0) m_profileCombo->setCurrentIndex(idx);
+        }
+        m_updatingFromModel = false;
+    });
+
+    // Whether this radio has an ATU at all. A Hermes-Lite 2 does not, and a
+    // live-looking ATU button on a radio with no tuner is worse than a missing
+    // one: pressing it KEYS THE TRANSMITTER (markTxKeying above) to run a tune
+    // cycle that nothing will answer.
+    connect(m_model, &TransmitModel::hasTunerChanged, this, [this](bool present) {
+        m_radioHasTuner = present;
+        updateAtuAvailability();
+    });
+    m_radioHasTuner = m_model->hasTuner();
+
+    syncFromModel();
+    syncHostProfileControls();
+    syncAtuIndicators();
+    updateAtuAvailability();
+}
+
+void TxApplet::updateAtuAvailability()
+{
+    if (!m_atuBtn || !m_memBtn)
+        return;
+    const bool enabled = m_radioHasTuner && !m_tgxlOperate;
+    m_atuBtn->setEnabled(enabled);
+    m_memBtn->setEnabled(enabled);
+
+    // The radio-has-no-tuner reason is checked FIRST because it is the more
+    // fundamental one: with no ATU fitted, what the TGXL is doing is beside the
+    // point, and "Disabled — TGXL is in OPERATE mode" would send the operator
+    // looking at the wrong box.
+    QString tip;
+    if (!m_radioHasTuner)
+        tip = tr("This radio has no antenna tuner");
+    else if (m_tgxlOperate)
+        tip = tr("Disabled — TGXL is in OPERATE mode");
+    m_atuBtn->setToolTip(tip);
+    m_memBtn->setToolTip(tip);
+}
+
+void TxApplet::setTunerModel(TunerModel* tuner)
+{
+    if (!tuner) return;
+
+    auto updateButtons = [this, tuner]() {
+        // When TGXL is in Operate, disable only the internal ATU controls.
+        // TUNE stays enabled — it sends a carrier through the TGXL for
+        // power/SWR checks, matching SmartSDR behavior (#443).
+        m_tgxlOperate = tuner->isPresent() && tuner->isOperate() && !tuner->isBypass();
+        updateAtuAvailability();
+    };
+
+    connect(tuner, &TunerModel::stateChanged, this, updateButtons);
+    connect(tuner, &TunerModel::presenceChanged, this, updateButtons);
+    updateButtons();
+}
+
+// ── Host-side TX profiles ───────────────────────────────────────────────────
+
+void TxApplet::syncHostProfileControls()
+{
+    if (!m_model || !m_profileSaveBtn) return;
+    const bool host = m_model->hostProfilesEnabled();
+    m_profileSaveBtn->setVisible(host);
+    m_profileDirtyLbl->setVisible(host && m_model->hostProfileModified());
+    if (!host) return;
+    m_updatingFromModel = true;
+    {
+        const QSignalBlocker blocker(m_profileCombo);
+        // -1 clears the selection when no profile is active (after Delete).
+        m_profileCombo->setCurrentIndex(m_profileCombo->findText(m_model->activeProfile()));
+    }
+    m_updatingFromModel = false;
+}
+
+void TxApplet::saveHostProfile()
+{
+    if (!m_model || !m_model->hostProfilesEnabled()) return;
+    QString name = m_model->activeProfile();
+    if (name.isEmpty()) {
+        bool ok = false;
+        name = QInputDialog::getText(this, tr("Save TX Profile"), tr("Profile name:"),
+                                     QLineEdit::Normal, QString(), &ok).trimmed();
+        if (!ok || name.isEmpty()) return;
+    }
+    m_model->saveHostProfile(name);
+}
+
+void TxApplet::showHostProfileMenu(const QPoint& pos)
+{
+    if (!m_model || !m_model->hostProfilesEnabled()) return;
+    const QString active = m_model->activeProfile();
+    QMenu menu(this);
+    QAction* saveAs = menu.addAction(tr("Save As…"));
+    QAction* rename = menu.addAction(tr("Rename…"));
+    QAction* remove = menu.addAction(tr("Delete"));
+    rename->setEnabled(!active.isEmpty());
+    remove->setEnabled(!active.isEmpty());
+    QAction* chosen = menu.exec(m_profileSaveBtn->mapToGlobal(pos));
+    if (!chosen) return;
+    if (chosen == saveAs) {
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, tr("Save TX Profile As"), tr("Profile name:"),
+                                                   QLineEdit::Normal, active, &ok).trimmed();
+        if (ok && !name.isEmpty()) m_model->saveHostProfile(name);
+    } else if (chosen == rename) {
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, tr("Rename TX Profile"), tr("New name:"),
+                                                   QLineEdit::Normal, active, &ok).trimmed();
+        if (ok && !name.isEmpty() && name != active) m_model->renameHostProfile(active, name);
+    } else if (chosen == remove) {
+        if (QMessageBox::question(this, tr("Delete TX Profile"),
+                                  tr("Delete TX profile \"%1\"?").arg(active)) == QMessageBox::Yes) {
+            m_model->deleteHostProfile(active);
+        }
+    }
+}
+
+void TxApplet::syncFromModel()
+{
+    if (!m_model) return;
+
+    m_updatingFromModel = true;
+
+    if (!m_rfPowerSlider->isSliderDown()
+        && m_rfPowerSlider->value() != m_model->rfPower()) {
+        m_rfPowerSlider->setValue(m_model->rfPower());
+    }
+    m_rfPowerLabel->setText(QString::number(m_model->rfPower()));
+
+    if (!m_tunePowerSlider->isSliderDown()
+        && m_tunePowerSlider->value() != m_model->tunePower()) {
+        m_tunePowerSlider->setValue(m_model->tunePower());
+    }
+    m_tunePowerLabel->setText(QString::number(m_model->tunePower()));
+    {
+        const QSignalBlocker blocker(m_externalPaBtn);
+        const bool externalPa = m_model->externalPaEnabled();
+        m_externalPaBtn->setChecked(externalPa);
+        m_externalPaBtn->setText(externalPa ? QStringLiteral("xPA ON")
+                                            : QStringLiteral("xPA"));
+        m_externalPaBtn->setToolTip(externalPa
+            ? tr("External PA enabled for the next MOX or TUNE session")
+            : tr("External PA disabled"));
+    }
+    {
+        const QSignalBlocker blocker(m_txCfirBtn);
+        const bool cfir = m_model->txCfirEnabled();
+        m_txCfirBtn->setChecked(cfir);
+        m_txCfirBtn->setText(cfir ? QStringLiteral("CFIR ON")
+                                  : QStringLiteral("CFIR OFF"));
+    }
+
+    // Active profile — update combo selection
+    if (!m_model->activeProfile().isEmpty()) {
+        int idx = m_profileCombo->findText(m_model->activeProfile());
+        if (idx >= 0 && m_profileCombo->currentIndex() != idx) {
+            const QSignalBlocker blocker(m_profileCombo);
+            m_profileCombo->setCurrentIndex(idx);
+        }
+    }
+
+    m_updatingFromModel = false;
+}
+
+void TxApplet::syncAtuIndicators()
+{
+    if (!m_model) return;
+
+    const auto status = m_model->atuStatus();
+
+    // Capture the freq the ATU just tuned at — gates the "second click ⇒ bypass"
+    // path so only same-frequency follow-up clicks bypass. (#1993)
+    if (status == ATUStatus::Successful || status == ATUStatus::OK)
+        m_atuTunedFreqMhz = m_model->transmitFreq();
+    else if (status == ATUStatus::Bypass || status == ATUStatus::ManualBypass) {
+        // Bypass clears the tuned-freq pin so the next click starts a fresh tune.
+        m_atuTunedFreqMhz = -1.0;
+    }
+
+    // Success — green when tune was successful
+    setIndicatorActive(m_successInd,
+        status == ATUStatus::Successful || status == ATUStatus::OK);
+
+    // Byp — orange when in bypass
+    setIndicatorActive(m_bypInd,
+        status == ATUStatus::Bypass || status == ATUStatus::ManualBypass,
+        QColor(0xd0, 0x90, 0x00));
+
+    // Mem — green when using memory
+    setIndicatorActive(m_memInd, m_model->usingMemory());
+
+    // APD indicators — mutually exclusive states, all off when APD disabled
+    // Progression: Cal (calibrating) → Avail (calibration ready) → Active (applied)
+    const bool apdOn  = m_model->apdEnabled();
+    const bool eqActv = m_model->apdEqualizerActive();
+    const bool config = m_model->apdConfigurable();
+    setIndicatorActive(m_activeInd, apdOn && eqActv);
+    setIndicatorActive(m_availInd,  apdOn && !eqActv && config);
+    setIndicatorActive(m_calInd,    apdOn && !eqActv && !config);
+
+    // MEM button — sync checked state
+    {
+        m_updatingFromModel = true;
+        const QSignalBlocker blocker(m_memBtn);
+        m_memBtn->setChecked(m_model->memoriesEnabled());
+        m_updatingFromModel = false;
+    }
+}
+
+void TxApplet::updateMeters(float fwdPower, float swr, bool swrValid)
+{
+    if (!m_transmitting) {
+        m_smoothedPower = 0.0f;
+        static_cast<HGauge*>(m_fwdGauge)->setValueImmediate(0.0f);
+        static_cast<HGauge*>(m_swrGauge)->setValueImmediate(1.0f);
+        return;
+    }
+    m_smoothedPower = fwdPower;
+    static_cast<HGauge*>(m_fwdGauge)->setValue(fwdPower);
+    // Absent SWR parks the gauge at its 1.0 rest position; a raw 0.0 would
+    // read as an off-scale value, and holding the last ratio is exactly the
+    // stale display #4533 removed.
+    static_cast<HGauge*>(m_swrGauge)->setValue(swrValid ? swr : 1.0f);
+}
+
+void TxApplet::updatePeakPower(float fwdPowerInstant)
+{
+    if (!m_transmitting)
+        return;
+    if (fwdPowerInstant > m_peakPower) {
+        m_peakPower = fwdPowerInstant;
+        m_peakDecayStart = fwdPowerInstant;
+        m_peakHoldTimer.restart();
+        m_peakHoldRunning = true;
+        if (!m_peakTick.isActive())
+            m_peakTick.start();
+        static_cast<HGauge*>(m_fwdGauge)->setPeakValue(m_peakPower);
+    }
+}
+
+void TxApplet::setTransmitting(bool tx)
+{
+    m_transmitting = tx;
+    if (!tx) {
+        // Clear BOTH the live readings and peak-hold immediately. Merely
+        // stopping meter polling leaves the last power sample painted forever,
+        // and an already-in-flight reply may still arrive after this edge.
+        m_smoothedPower = 0.0f;
+        m_peakPower = 0.0f;
+        m_peakDecayStart = 0.0f;
+        m_peakHoldRunning = false;
+        m_peakTick.stop();
+        static_cast<HGauge*>(m_fwdGauge)->setValueImmediate(0.0f);
+        static_cast<HGauge*>(m_fwdGauge)->setPeakValue(0.0f);
+        static_cast<HGauge*>(m_swrGauge)->setValueImmediate(1.0f);
+    }
+}
+
+void TxApplet::setRadioModel(RadioModel* radio)
+{
+    m_radioModel = radio;
+    if (!radio) return;
+    // The ANAN backend publishes its PureSignal status map every 250 ms
+    // under this id while enabled (AnanBackend::kPureSignalStatusRequestId).
+    constexpr quint64 kPureSignalStatusId = 0x50530001;
+    connect(radio, &RadioModel::backendExtensionResult, this,
+            [this](quint64 id, const QVariant& value) {
+        if (id != kPureSignalStatusId || !value.canConvert<QVariantMap>()) return;
+        const QVariantMap st = value.toMap();
+        const bool enabled = st.value(QStringLiteral("enabled")).toBool();
+        if (m_psBtn) {
+            m_updatingFromModel = true;
+            m_psBtn->setChecked(enabled);
+            m_updatingFromModel = false;
+        }
+        if (!m_psBadge) return;
+        if (!enabled) {
+            m_psBadge->setText(QStringLiteral("PS off"));
+            m_psBadge->setStyleSheet("QLabel { background: #1a1a2a; border: 1px solid #2a3040; border-radius: 3px; color: #556070; font-size: 10px; font-weight: bold; }");
+            return;
+        }
+        const int level = st.value(QStringLiteral("feedbackLevel")).toInt();
+        const bool correcting = st.value(QStringLiteral("correcting")).toBool();
+        const int attDb = st.value(QStringLiteral("feedbackAttDb")).toInt();
+        const QString band = st.value(QStringLiteral("band")).toString();
+        const bool lowDrive = st.value(QStringLiteral("lowDrive")).toBool();
+        const double txPeak = st.value(QStringLiteral("txPeak")).toDouble();
+        // pihpsdr ps_menu.c colouring of the feedback level.
+        const char* back = level > 181 ? "#2050c0" : level > 128 ? "#1a8040"
+                         : level > 90 ? "#a08000" : "#802020";
+        // Once a fit is applied the badge carries the setting the fit was
+        // reached at: the feedback attenuation, Thetis' S-ATT number, so the
+        // operator sees the per-band value without opening Radio Setup.
+        // "low drive": keyed with the DUC peak under half scale. The
+        // calibrator sorts samples into amplitude buckets up to full scale
+        // and fits only once every bucket is full, so quiet speech never
+        // completes a collection (live 2026-09-15: MOX peaks 15 dB down,
+        // 2TONE fitted at once). Raise the mic / PC audio gain.
+        m_psBadge->setText(correcting ? QStringLiteral("Correct %1 dB").arg(attDb)
+                         : lowDrive  ? QStringLiteral("FB %1 low drive").arg(level)
+                                     : QStringLiteral("FB %1").arg(level));
+        m_psBadge->setToolTip(QStringLiteral("PureSignal on %1: feedback level %2, feedback attenuation %3 dB, TX peak %4 of full scale%5%6")
+                                  .arg(band).arg(level).arg(attDb).arg(txPeak, 0, 'f', 2)
+                                  .arg(correcting ? QStringLiteral(", correction applied") : QStringLiteral(", fitting"))
+                                  .arg(lowDrive ? QStringLiteral(". Low drive: raise the mic or PC audio gain until speech peaks reach full scale") : QString()));
+        m_psBadge->setStyleSheet(QStringLiteral(
+            "QLabel { background: %1; border: 1px solid #304050; border-radius: 3px; "
+            "color: #ffffff; font-size: 10px; font-weight: bold; }").arg(QString::fromLatin1(back)));
+    });
+}
+
+void TxApplet::setBandPlanManager(BandPlanManager* bandPlan)
+{
+    m_bandPlanMgr = bandPlan;
+}
+
+void TxApplet::showAtuContextMenu(const QPoint& pos)
+{
+    QMenu menu(m_atuBtn);
+
+    auto* preTune = menu.addAction(QString::fromUtf8("Pre-tune bands\xE2\x80\xA6"));
+    const bool memOn = m_model && m_model->memoriesEnabled();
+    preTune->setEnabled(memOn);
+    if (!memOn)
+        preTune->setToolTip("Enable MEM before running the pre-tune sweep.");
+    connect(preTune, &QAction::triggered, this, &TxApplet::openPreTuneDialog);
+
+    auto* clearMem = menu.addAction(QString::fromUtf8("Clear ATU memories\xE2\x80\xA6"));
+    connect(clearMem, &QAction::triggered,
+            this, &TxApplet::confirmAndClearAtuMemories);
+
+    menu.exec(m_atuBtn->mapToGlobal(pos));
+}
+
+void TxApplet::showTuneContextMenu(const QPoint& pos)
+{
+    if (!m_model) return;
+
+    QMenu menu(m_tuneBtn);
+
+    // Reflect the radio's current tune_mode in the check marks so the user
+    // can see what the next Tune press will do.  Selecting either entry is
+    // a one-shot — the radio's tune_mode lives in volatile state and reverts
+    // to single_tone on its own across power cycles; AetherSDR does not
+    // persist the choice in AppSettings.
+    const QString current = m_model->tuneMode();
+
+    auto* mono = menu.addAction("Mono Tone");
+    mono->setCheckable(true);
+    mono->setChecked(current != QStringLiteral("two_tone"));
+    mono->setToolTip("Next Tune press transmits a single carrier (normal Tune).");
+    connect(mono, &QAction::triggered, this, [this]() {
+        if (m_model)
+            m_model->setTuneMode(QStringLiteral("single_tone"));
+    });
+
+    auto* two = menu.addAction("Two Tone");
+    two->setCheckable(true);
+    two->setChecked(current == QStringLiteral("two_tone"));
+    two->setToolTip("Next Tune press transmits a two-tone test signal\n"
+                    "(for IMD / linearity measurement).");
+    connect(two, &QAction::triggered, this, [this]() {
+        if (m_model)
+            m_model->setTuneMode(QStringLiteral("two_tone"));
+    });
+
+    menu.exec(m_tuneBtn->mapToGlobal(pos));
+}
+
+void TxApplet::openPreTuneDialog()
+{
+    if (!m_radioModel || !m_bandPlanMgr || !m_model) return;
+    if (!m_model->memoriesEnabled()) return;
+
+    if (!m_preTuneDialog) {
+        m_preTuneDialog = new AtuPreTuneDialog(m_radioModel, m_bandPlanMgr,
+                                               this->window());
+        connect(m_preTuneDialog, &QObject::destroyed,
+                this, [this]() { m_preTuneDialog = nullptr; });
+        m_preTuneDialog->setAttribute(Qt::WA_DeleteOnClose);
+    }
+    m_preTuneDialog->show();
+    m_preTuneDialog->raise();
+    m_preTuneDialog->activateWindow();
+}
+
+void TxApplet::confirmAndClearAtuMemories()
+{
+    if (!m_model) return;
+    const QPointer<TxApplet> self(this);
+    const QPointer<TransmitModel> model(m_model);
+    ScopedChildWidget<QMessageBox> boxOwner(this->window());
+    QMessageBox& box = *boxOwner.get();
+    box.setWindowTitle("Clear ATU memories");
+    box.setIcon(QMessageBox::Warning);
+    box.setText("Clear the radio's entire ATU memory database?");
+    box.setInformativeText(
+        "This removes every stored ATU tune for every band on every antenna. "
+        "The next transmission on any untuned frequency will require a live "
+        "tune cycle.\n\n"
+        "FlexLib has no per-band clear; this is an all-or-nothing operation.");
+    auto* clearBtn = box.addButton("Clear all bands", QMessageBox::DestructiveRole);
+    box.addButton("Cancel", QMessageBox::RejectRole);
+    box.exec();
+    if (self && boxOwner && model && self->m_model == model.data()
+        && box.clickedButton() == clearBtn) {
+        model->atuClearMemories();
+    }
+}
+
+void TxApplet::setPowerScale(int maxWatts, bool hasAmplifier)
+{
+    if (m_havePowerScale && maxWatts == m_lastMaxWatts && hasAmplifier == m_lastHasAmplifier) {
+        return;
+    }
+    m_havePowerScale = true;
+    m_lastMaxWatts = maxWatts;
+    m_lastHasAmplifier = hasAmplifier;
+
+    // TX applet always shows exciter (barefoot) power regardless of
+    // hasAmplifier — cached above only so a redundant call can be detected.
+    // Amplified output power is shown in the AMP applet.
+    auto* gauge = static_cast<HGauge*>(m_fwdGauge);
+    float gaugeFullScaleW = 0.0f;
+    if (maxWatts > 100) {
+        // Aurora (500 W): 0–600 W, red > 500 W
+        gauge->setRange(0.0f, 600.0f, 500.0f,
+            {{0, "0"}, {100, "100"}, {200, "200"}, {300, "300"},
+             {400, "400"}, {500, "500"}, {600, "600"}});
+        gaugeFullScaleW = 600.0f;
+    } else {
+        // Barefoot: 0–120 W, red > 100 W
+        gauge->setRange(0.0f, 120.0f, 100.0f,
+            {{0, "0"}, {40, "40"}, {80, "80"}, {100, "100"}, {120, "120"}});
+        gaugeFullScaleW = 120.0f;
+    }
+    // Scale peak-hold decay to the gauge full-scale (~2.5 s from full to
+    // zero) so the visual feel is the same whether the rig is barefoot
+    // or an Aurora 500 W exciter. (#2561)
+    m_peakDecayWattsPerSec = gaugeFullScaleW / 2.5f;
+}
+
+} // namespace AetherSDR
