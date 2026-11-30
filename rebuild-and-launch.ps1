@@ -262,6 +262,30 @@ if (-not (Test-Path $keychainConfig) -or -not (Test-Path $keychainLibrary) -or
         "QtKeychain setup"
 }
 
+# Serial PTT/CW keying needs the Qt SerialPort add-on module, which a minimal
+# or source-built Qt kit may lack. Add it to the kit from Qt's official source
+# when missing; configure below sets REQUIRE_SERIALPORT so a kit without it can
+# never silently produce a build with serial features switched off.
+$serialPortConfig = Join-Path $QtDir "lib\cmake\Qt6SerialPort\Qt6SerialPortConfig.cmake"
+if (-not (Test-Path $serialPortConfig)) {
+    $serialSetup = Join-Path $repo "scripts\setup\setup-qt-serialport.ps1"
+    Invoke-MsvcCommand `
+        "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$serialSetup`" -QtDir `"$QtDir`"" `
+        "Qt SerialPort setup"
+}
+
+# USB HID devices (LP-500 wattmeter, controllers) link against hidapi. Its
+# import library is built by the setup script, not tracked in git, so a clean
+# clone must stage it before configure or the link fails on hidapi.lib.
+$hidapiLibrary = Join-Path $repo "third_party\hidapi\lib\hidapi.lib"
+$hidapiRuntime = Join-Path $repo "third_party\hidapi\bin\hidapi.dll"
+if (-not (Test-Path $hidapiLibrary) -or -not (Test-Path $hidapiRuntime)) {
+    $hidapiSetup = Join-Path $repo "scripts\setup\setup-hidapi.ps1"
+    Invoke-MsvcCommand `
+        "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$hidapiSetup`"" `
+        "hidapi setup"
+}
+
 # Silero VAD, speaker labeling, and the signal classifier all require ONNX
 # Runtime at compile time. Stage the pinned runtime before configure and make
 # its absence fatal so the canonical build cannot expose inert ONNX controls.
@@ -303,7 +327,7 @@ $asrGpuFlags = if ($NoCuda) {
 $configure = "`"$cmake`" -S `"$repo`" -B `"$BuildDir`" -G Ninja " +
     "-DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=`"$QtDir`" " +
     "-DCMAKE_MAKE_PROGRAM=`"$ninja`" " +
-    "-DREQUIRE_KEYCHAIN=ON -DREQUIRE_ASR_ONNX=ON -DREQUIRE_VST=ON " +
+    "-DREQUIRE_KEYCHAIN=ON -DREQUIRE_ASR_ONNX=ON -DREQUIRE_VST=ON -DREQUIRE_SERIALPORT=ON " +
     $asrGpuFlags +
     "-DAETHER_GPU_SPECTRUM=ON -DAETHER_EMBED_DFNR_MODEL=ON"
 Invoke-MsvcCommand $configure "CMake configure"

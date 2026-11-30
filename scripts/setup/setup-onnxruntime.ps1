@@ -23,8 +23,13 @@ $OrtVersion = "1.27.0"
 $OrtUrl     = "https://github.com/microsoft/onnxruntime/releases/download/v${OrtVersion}/onnxruntime-win-x64-${OrtVersion}.zip"
 # SHA256 of the release zip. Bump alongside the version.
 $OrtSha256  = "c5c81710938e68079ff1a192b04897faabe4b43830d48f39f27ecd4e16138bfc"
+# Fallback: Microsoft's official NuGet package of the same release (same
+# binaries). Used when the GitHub release download is unavailable.
+$OrtNugetUrl    = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${OrtVersion}/microsoft.ml.onnxruntime.${OrtVersion}.nupkg"
+$OrtNugetSha256 = "c725e8cefdfe4de08befb9f79b3f218c162439cdcdb97cbbb5192888d58ea669"
 $OutDir     = "third_party\onnxruntime"
 $ZipFile    = "third_party\onnxruntime-win-x64-${OrtVersion}.zip"
+$NupkgFile  = "third_party\microsoft.ml.onnxruntime.${OrtVersion}.nupkg"
 
 # ── Check if already set up ──────────────────────────────────────────────
 if (Test-Path "$OutDir\lib\onnxruntime.lib") {
@@ -42,8 +47,35 @@ New-Item -ItemType Directory -Force -Path "$OutDir\bin" | Out-Null
 # ── Download ─────────────────────────────────────────────────────────────
 if (-not (Test-Path $ZipFile)) {
     Write-Host "Downloading ONNX Runtime ${OrtVersion} prebuilt package..." -ForegroundColor Cyan
-    Invoke-WebRequest -Uri $OrtUrl -OutFile $ZipFile
-    Confirm-Sha256 -Path $ZipFile -Expected $OrtSha256
+    $githubOk = $true
+    try {
+        Invoke-WebRequest -Uri $OrtUrl -OutFile $ZipFile
+    } catch {
+        $githubOk = $false
+        if (Test-Path $ZipFile) { Remove-Item -Force $ZipFile }
+        Write-Host "  GitHub release unavailable ($($_.Exception.Message)); using the NuGet package." -ForegroundColor Yellow
+    }
+    if ($githubOk) {
+        Confirm-Sha256 -Path $ZipFile -Expected $OrtSha256
+    } else {
+        # ── NuGet fallback: same release, different container layout ─────
+        Invoke-WebRequest -Uri $OrtNugetUrl -OutFile $NupkgFile
+        Confirm-Sha256 -Path $NupkgFile -Expected $OrtNugetSha256
+        $nugetDir = "third_party\onnxruntime-nuget-temp"
+        if (Test-Path $nugetDir) { Remove-Item -Recurse -Force $nugetDir }
+        Expand-Archive -Path $NupkgFile -DestinationPath $nugetDir -Force
+        Copy-Item "$nugetDir\build\native\include\*" "$OutDir\include\" -Recurse -Force
+        Copy-Item "$nugetDir\runtimes\win-x64\native\onnxruntime.lib" "$OutDir\lib\onnxruntime.lib"
+        Get-ChildItem "$nugetDir\runtimes\win-x64\native" -Filter "*.dll" |
+            ForEach-Object { Copy-Item $_.FullName "$OutDir\bin\$($_.Name)" }
+        foreach ($notice in @("LICENSE", "ThirdPartyNotices.txt")) {
+            if (Test-Path "$nugetDir\$notice") { Copy-Item "$nugetDir\$notice" "$OutDir\" }
+        }
+        Remove-Item -Recurse -Force $nugetDir
+        Remove-Item -Force $NupkgFile
+        Write-Host "ONNX Runtime ${OrtVersion} ready in $OutDir (from NuGet)" -ForegroundColor Green
+        exit 0
+    }
 }
 
 # ── Extract ──────────────────────────────────────────────────────────────
