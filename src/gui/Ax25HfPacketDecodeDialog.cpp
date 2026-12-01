@@ -1426,6 +1426,18 @@ Ax25HfPacketDecodeDialog::Ax25HfPacketDecodeDialog(AudioEngine* audio,
     if (!rearmed.isEmpty())
         m_startupRearmSummary = QStringLiteral("Re-armed at startup: %1.")
                                     .arg(rearmed.join(QStringLiteral(", ")));
+
+    // Armed-state reporting for the main window's TX ARMED badge (Principle
+    // VI, operator-armed sessions: the armed state stays visible while this
+    // window is hidden, and one action disarms it). Queued so it reads the
+    // state after the toggle's own handler has run.
+    const auto queueArmedNotify = [this] {
+        QTimer::singleShot(0, this, [this] { notifyArmedTransmitters(); });
+    };
+    connect(m_pms, &PmsMailbox::stateChanged, this, queueArmedNotify);
+    connect(m_pmsEnable, &QCheckBox::toggled, this, queueArmedNotify);
+    connect(m_aprsBeaconEnable, &QCheckBox::toggled, this, queueArmedNotify);
+    m_lastArmedTransmitters = armedTransmitters();
     handleGpsUpdate();
     refreshAprsStationTable();
     updateAprsEnvelopeButton();
@@ -4607,6 +4619,44 @@ bool Ax25HfPacketDecodeDialog::eventFilter(QObject* watched, QEvent* event)
         }
     }
     return PersistentDialog::eventFilter(watched, event);
+}
+
+QStringList Ax25HfPacketDecodeDialog::armedTransmitters() const
+{
+    QStringList armed;
+    if (m_pms && m_pms->isEnabled())
+        armed << QStringLiteral("Mailbox (PMS)");
+    if (m_aprsBeacon && m_aprsBeacon->isEnabled())
+        armed << QStringLiteral("APRS beacon");
+    return armed;
+}
+
+void Ax25HfPacketDecodeDialog::notifyArmedTransmitters()
+{
+    const QStringList armed = armedTransmitters();
+    if (armed == m_lastArmedTransmitters)
+        return;
+    m_lastArmedTransmitters = armed;
+    emit armedTransmittersChanged(armed);
+}
+
+void Ax25HfPacketDecodeDialog::disarmAutomaticTransmit()
+{
+    // Through the operator's own checkboxes: their handlers stop the service
+    // and persist the disabled state, exactly as a manual untick would.
+    bool any = false;
+    if (m_pmsEnable && m_pmsEnable->isChecked()) {
+        m_pmsEnable->setChecked(false);
+        any = true;
+    }
+    if (m_aprsBeaconEnable && m_aprsBeaconEnable->isChecked()) {
+        m_aprsBeaconEnable->setChecked(false);
+        any = true;
+    }
+    if (any)
+        appendSystemLine(QStringLiteral(
+            "Automatic transmit disarmed from the main window (TX ARMED badge)."));
+    notifyArmedTransmitters();
 }
 
 } // namespace AetherSDR

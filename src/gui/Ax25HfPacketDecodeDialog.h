@@ -151,6 +151,18 @@ public:
     // never silent (Constitution Principle VI, operator-armed sessions).
     QString startupRearmSummary() const { return m_startupRearmSummary; }
 
+    // Automatic transmitters currently armed in this window (mailbox PMS,
+    // APRS beacon), as short display names; empty when none is. Drives the
+    // main window's TX ARMED badge.
+    QStringList armedTransmitters() const;
+    // Disarm every automatic transmitter through the same checkboxes the
+    // operator uses, so the disabled state is persisted and the next launch
+    // does not re-arm them.
+    void disarmAutomaticTransmit();
+
+signals:
+    void armedTransmittersChanged(const QStringList& armed);
+
 protected:
     // Command history (Up/Down) on the terminal input line.
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -404,6 +416,8 @@ private:
     QCheckBox* m_pmsBeaconEnable{nullptr};
     QCheckBox* m_pmsRearm{nullptr};          // unattended re-arm opt-in
     QString m_startupRearmSummary;
+    QStringList m_lastArmedTransmitters;
+    void notifyArmedTransmitters();
     QLineEdit* m_pmsBeaconText{nullptr};
     QLabel* m_pmsStatusDot{nullptr};
     QLabel* m_pmsStatusValue{nullptr};

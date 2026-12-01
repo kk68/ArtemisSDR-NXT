@@ -241,6 +241,23 @@ TitleBar::TitleBar(QWidget* parent)
     markDragHandle(m_otherTxLabel);
     m_hbox->addWidget(m_otherTxLabel);
 
+    // TX ARMED badge: this app can transmit on its own (mailbox answering a
+    // caller, APRS beacon timer). Visible whenever that is armed, wherever
+    // the ArtemisModem window is; one click disarms (Principle VI).
+    m_txArmedBtn = new QPushButton();
+    m_txArmedBtn->setObjectName(QStringLiteral("txArmedBtn"));
+    m_txArmedBtn->setFixedHeight(22);
+    m_txArmedBtn->setCursor(Qt::PointingHandCursor);
+    AetherSDR::ThemeManager::instance().applyStyleSheet(m_txArmedBtn,
+        "QPushButton { background: {{color.accent.warning}}; color: {{color.background.0}}; "
+        "border: none; border-radius: 3px; font-size: 10px; font-weight: bold; "
+        "padding: 0 8px; }"
+        "QPushButton:hover { background: {{color.text.primary}}; }");
+    m_txArmedBtn->setAccessibleName("TX armed");
+    m_txArmedBtn->setVisible(false);
+    connect(m_txArmedBtn, &QPushButton::clicked, this, &TitleBar::txArmedDisarmRequested);
+    m_hbox->addWidget(m_txArmedBtn);
+
     // ── PC Audio + Master Vol + HP Vol ──────────────────────────────────────
     auto& s = AppSettings::instance();
 
@@ -949,6 +966,29 @@ void TitleBar::setOtherClientTx(bool transmitting, const QString& station)
     } else {
         m_otherTxLabel->setVisible(false);
     }
+}
+
+void TitleBar::setTxArmed(const QStringList& armedServices)
+{
+    if (!m_txArmedBtn)
+        return;
+    if (armedServices.isEmpty()) {
+        m_txArmedBtn->setVisible(false);
+        return;
+    }
+    const QString list = armedServices.join(QStringLiteral(", "));
+    m_txArmedBtn->setText(QStringLiteral("TX ARMED: %1").arg(list));
+    m_txArmedBtn->setToolTip(QStringLiteral(
+        "This station can transmit on its own: %1.\n"
+        "Click to disarm all automatic transmit.").arg(list));
+    m_txArmedBtn->setAccessibleDescription(QStringLiteral(
+        "Automatic transmit armed: %1. Activate to disarm.").arg(list));
+    m_txArmedBtn->setVisible(true);
+}
+
+bool TitleBar::txArmedVisible() const
+{
+    return m_txArmedBtn && m_txArmedBtn->isVisible();
 }
 
 void TitleBar::setExperimentalRadioFamily(const QString& familyName)

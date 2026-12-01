@@ -29,6 +29,7 @@
 #include "PanadapterStack.h"
 #include "SpectrumOverlayMenu.h"
 #include "SpectrumWidget.h"
+#include "TitleBar.h"
 #include "WfmDeviceDialog.h"
 #ifdef HAVE_RADE
 #include "RadeApplet.h"
@@ -106,6 +107,7 @@ void MainWindow::showAx25HfPacketDecodeDialog()
             AppSettings::instance().value("FramelessWindow", "True").toString() == "True");
         m_ax25HfPacketDecodeDialog = dlg;
         trackPersistentDialog(dlg);
+        wireTxArmedBadge(dlg);
     }
     m_ax25HfPacketDecodeDialog->setAttachedSlice(slice);
 #ifdef HAVE_MQTT
@@ -139,6 +141,7 @@ void MainWindow::startKissTncOnStartupIfConfigured()
         AppSettings::instance().value("FramelessWindow", "True").toString() == "True");
     m_ax25HfPacketDecodeDialog = dlg;
     trackPersistentDialog(dlg);
+    wireTxArmedBadge(dlg);
 #ifdef HAVE_MQTT
     m_ax25HfPacketDecodeDialog->setMqttClient(m_mqttClient);
 #endif
@@ -147,6 +150,26 @@ void MainWindow::startKissTncOnStartupIfConfigured()
     const QString rearm = dlg->startupRearmSummary();
     if (!rearm.isEmpty())
         statusBar()->showMessage(QStringLiteral("ArtemisModem: %1").arg(rearm), 15000);
+}
+
+void MainWindow::wireTxArmedBadge(Ax25HfPacketDecodeDialog* dlg)
+{
+    if (!dlg || !m_titleBar)
+        return;
+    // The dialog may already have re-armed services in its constructor
+    // (operator opt-in), before any connection existed: show that state now.
+    m_titleBar->setTxArmed(dlg->armedTransmitters());
+    connect(dlg, &Ax25HfPacketDecodeDialog::armedTransmittersChanged,
+            m_titleBar, &TitleBar::setTxArmed);
+    connect(m_titleBar, &TitleBar::txArmedDisarmRequested, dlg, [this, dlg]() {
+        dlg->disarmAutomaticTransmit();
+        statusBar()->showMessage(
+            QStringLiteral("Automatic transmit disarmed (mailbox and APRS beacon)."), 8000);
+    });
+    // Dialog gone (app teardown): nothing can be armed any more.
+    connect(dlg, &QObject::destroyed, m_titleBar, [tb = QPointer<TitleBar>(m_titleBar)]() {
+        if (tb) tb->setTxArmed({});
+    });
 }
 
 Ax25HfPacketDecodeDialog* MainWindow::ensureAx25HfPacketDecodeDialog()
@@ -164,6 +187,7 @@ Ax25HfPacketDecodeDialog* MainWindow::ensureAx25HfPacketDecodeDialog()
         AppSettings::instance().value("FramelessWindow", "True").toString() == "True");
     m_ax25HfPacketDecodeDialog = dlg;
     trackPersistentDialog(dlg);
+    wireTxArmedBadge(dlg);
 #ifdef HAVE_MQTT
     dlg->setMqttClient(m_mqttClient);
 #endif

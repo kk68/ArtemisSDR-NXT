@@ -54,6 +54,11 @@ public:
     void setMasterVolume(int pct);
     void setHeadphoneVolume(int pct);
     void setOtherClientTx(bool transmitting, const QString& station);
+    // TX ARMED badge (Constitution Principle VI, operator-armed sessions):
+    // visible while any of this app's automatic transmitters (mailbox PMS,
+    // APRS beacon) is armed; one click disarms them all. Empty list hides it.
+    void setTxArmed(const QStringList& armedServices);
+    bool txArmedVisible() const;
     // Empty hides the marker. A non-empty family name keeps the experimental
     // status visible for the whole connected session, independent of whether
     // the operator dismissed the explanatory notice.
@@ -99,6 +104,8 @@ signals:
     void minimalModeRequested();
     void minimalModeWindowedExitRequested();
     void multiFlexClicked();
+    // The operator clicked the TX ARMED badge: disarm every automatic transmitter.
+    void txArmedDisarmRequested();
     // Emitted when the blink setting changes (e.g. via right-click) so the
     // View menu checkbox can stay in sync.
     void blinkEnabledChanged(bool enabled);
@@ -127,6 +134,7 @@ private:
     QLabel*      m_appNameLabel{nullptr};
     QLabel*      m_experimentalRadioLabel{nullptr};
     QLabel*      m_otherTxLabel{nullptr};
+    QPushButton* m_txArmedBtn{nullptr};
     QPushButton* m_mfBtn{nullptr};
     QPushButton* m_pcBtn{nullptr};
     QPushButton* m_speakerBtn{nullptr};
