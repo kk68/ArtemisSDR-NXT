@@ -779,6 +779,29 @@ int main(int argc, char** argv)
     backend.invokeExtension(QStringLiteral("anan"), QStringLiteral("txHardwareDrivePercent"), 0, 47);
     check(spinUntil([&] { return std::uint8_t(radio.hpPackets.last()[345]) == AnanBackend::driveByteForPercent(47); }),
           "mox: a calibrated drive update while keyed reaches the wire at once");
+    // Regression (live 2026-12-01, ANAN-7000DLE: RF Power 87 W keyed via CAT
+    // at ~170 W). RadioModel now hands the calibrated drive over before EVERY
+    // key, CAT clients repeat their key command while keyed, and the uncal-
+    // ibrated 1:1 byte must never reach a keyed PA.
+    {
+        const auto settle = [] {
+            QDeadlineTimer window(60);
+            while (!window.hasExpired()) QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        };
+        backend.setTxPower(41);
+        settle();
+        check(backend.txDriveCalibrated()
+                  && std::uint8_t(radio.hpPackets.last()[345]) == AnanBackend::driveByteForPercent(47),
+              "drive: re-sending the same setpoint while keyed keeps the calibrated drive");
+        backend.setTxPower(80);
+        settle();
+        check(!backend.txDriveCalibrated()
+                  && std::uint8_t(radio.hpPackets.last()[345]) == AnanBackend::driveByteForPercent(47),
+              "drive: a new setpoint while keyed never puts the 1:1 byte on the wire");
+        backend.invokeExtension(QStringLiteral("anan"), QStringLiteral("txHardwareDrivePercent"), 0, 47);
+        backend.setTxPower(41);
+        backend.invokeExtension(QStringLiteral("anan"), QStringLiteral("txHardwareDrivePercent"), 0, 47);
+    }
     check(spinUntil([&] { return radio.ducPackets.size() >= 20; }), "mox: DUC packets flow");
     {
         auto be24 = [](const QByteArray& b, int off) {

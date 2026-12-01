@@ -4560,8 +4560,18 @@ void RadioModel::setTransmit(bool tx, TransmitModel::PttSource source)
     // Behaviour for Flex is unchanged: FlexBackend::setKeying sends the exact
     // same "xmit N" through the same sink, and the only extra gate on that path
     // matches "display pan set ", not "xmit".
-    if (m_backend)
+    if (m_backend) {
+        // Calibrated drive BEFORE the key, exactly as the MOX path does. This
+        // is the path CAT (rigctld / TS-2000), TCI and hardware PTT take; it
+        // used to skip the hand-over, so a host-calibrated backend (ANAN,
+        // SunSDR) keyed at its 1:1 fallback drive. Live 2026-12-01 on the
+        // ANAN-7000DLE: RF Power 87 W, VARA keyed via CAT at ~170 W until a
+        // slider move re-sent the calibrated percent. No-op for other families.
+        if (tx) {
+            pushCalibratedDrive();
+        }
         m_backend->setKeying(tx, backendKeyingSource(source));
+    }
 
     if (!m_backend || !m_backend->reportsAuthoritativeKeyingState()) {
         publishBackendTransmitEdge(tx);
@@ -4804,6 +4814,10 @@ void RadioModel::sendCwPtt(bool on, const QString& debugSource,
                            quint64 debugTraceId, quint64 debugSourceMs)
 {
     if (m_backend && !usesFlexCommandPlane()) {
+        // Same calibrated-drive hand-over as every other key path.
+        if (on) {
+            pushCalibratedDrive();
+        }
         m_backend->setKeying(on);
     } else {
         sendNetCwCommand(on ? QStringLiteral("cw ptt 1") : QStringLiteral("cw ptt 0"),

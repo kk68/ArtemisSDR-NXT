@@ -3584,7 +3584,14 @@ void SunSdrBackend::setTunePower(int percent)
 
 void SunSdrBackend::setTxPower(int percent)
 {
-    m_txDrivePercent = qBound(0, percent, 100);
+    const int clamped = qBound(0, percent, 100);
+    // Same setpoint re-sent (the model hands the calibrated drive over before
+    // every key): keep the calibrated hardware percent instead of dropping
+    // back to 1:1 until the calibrated verb follows.
+    if (clamped == m_txDrivePercent) {
+        return;
+    }
+    m_txDrivePercent = clamped;
     m_txDriveHardwarePercent = m_txDrivePercent;
     captureTxBandState();
     emit operatingStateChanged();

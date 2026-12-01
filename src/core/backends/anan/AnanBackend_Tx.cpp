@@ -482,12 +482,23 @@ void AnanBackend::setTunePower(int percent)
 
 void AnanBackend::setTxPower(int percent)
 {
-    m_txDrivePercent = qBound(0, percent, 100);
+    const int clamped = qBound(0, percent, 100);
+    // Same setpoint re-sent (RadioModel hands the calibrated drive over before
+    // every key, and CAT clients repeat their key command while keyed): keep
+    // the calibrated drive. Resetting it here put the 1:1 byte back on a keyed
+    // PA until the calibrated verb arrived.
+    if (clamped == m_txDrivePercent && m_txDriveCalibrated) {
+        return;
+    }
+    m_txDrivePercent = clamped;
     m_txDriveHardwarePercent = m_txDrivePercent;
     m_txDriveCalibrated = false;
     captureTxBandState();
     emit operatingStateChanged();
-    applyLiveDrive();
+    // No live apply: the uncalibrated 1:1 byte must never reach a keyed PA
+    // (87 % -> byte 222 -> ~170 W on the 7000DLE). The model's
+    // txHardwareDrivePercent verb follows at once and applies the calibrated
+    // byte live; until then a keyed session keeps its previous drive.
 }
 
 void AnanBackend::applyLiveDrive()
