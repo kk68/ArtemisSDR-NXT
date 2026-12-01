@@ -16,6 +16,11 @@ public:
     static QString myCall();             // "" until the operator sets one
     static bool modemAutostart();        // enable the modem at app launch
     static bool beaconEnabled();
+    // Unattended-station opt-in (Constitution Principle VI): when false (the
+    // default) a saved beaconEnabled is NOT re-armed at app launch — the
+    // operator re-enables the beacon each session. When true, launch re-arms
+    // it and announces that it did.
+    static bool beaconRearmOnStartup();
     static int beaconIntervalMinutes();  // clamped to [1, 1440]
     static QString beaconText();
     static QString symbol();             // two chars: table + code, e.g. "/-"
@@ -26,6 +31,7 @@ public:
     static void setMyCall(const QString& call);
     static void setModemAutostart(bool on);
     static void setBeaconEnabled(bool on);
+    static void setBeaconRearmOnStartup(bool on);
     static void setBeaconIntervalMinutes(int minutes);
     static void setBeaconText(const QString& text);
     static void setSymbol(const QString& tableAndCode);

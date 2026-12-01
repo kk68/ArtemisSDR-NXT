@@ -53,6 +53,12 @@ bool AprsSettings::beaconEnabled()
                .toString(QStringLiteral("False")) == QLatin1String("True");
 }
 
+bool AprsSettings::beaconRearmOnStartup()
+{
+    return readObj().value(QStringLiteral("beaconRearmOnStartup"))
+               .toString(QStringLiteral("False")) == QLatin1String("True");
+}
+
 int AprsSettings::beaconIntervalMinutes()
 {
     const int minutes = readObj().value(QStringLiteral("beaconIntervalMin"))
@@ -102,6 +108,12 @@ void AprsSettings::setModemAutostart(bool on)
 void AprsSettings::setBeaconEnabled(bool on)
 {
     setString("beaconEnabled",
+              on ? QStringLiteral("True") : QStringLiteral("False"));
+}
+
+void AprsSettings::setBeaconRearmOnStartup(bool on)
+{
+    setString("beaconRearmOnStartup",
               on ? QStringLiteral("True") : QStringLiteral("False"));
 }
 

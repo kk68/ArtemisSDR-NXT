@@ -115,6 +115,9 @@ constexpr auto kPmsAliasCallSetting = "AetherModemPmsAliasCallsign";
 constexpr auto kPmsWelcomeSetting = "AetherModemPmsWelcome";
 constexpr auto kPmsBeaconEnabledSetting = "AetherModemPmsBeaconEnabled";
 constexpr auto kPmsBeaconTextSetting = "AetherModemPmsBeaconText";
+// Unattended re-arm opt-in (Principle VI): only when "True" does a saved
+// kPmsEnabledSetting re-arm the mailbox at launch.
+constexpr auto kPmsRearmOnStartupSetting = "AetherModemPmsRearmOnStartup";
 
 // TNC Terminal settings live as ONE nested-JSON object under this key — see
 // TerminalSettings in the header (Principle V). The seven legacy flat keys it
@@ -1369,11 +1372,28 @@ Ax25HfPacketDecodeDialog::Ax25HfPacketDecodeDialog(AudioEngine* audio,
     m_pms->setVersionString(QString::fromLatin1(AETHERSDR_VERSION));
 #endif
     applyPmsConfigFromUi(false);
+    // Principle VI (operator-armed sessions): an armed mailbox answers
+    // connects, retries, beacons and disconnects on its own, so being armed
+    // last session is NOT intent for this one. Re-arm from settings only when
+    // the operator separately opted the mailbox into unattended re-arm, and
+    // say so; otherwise leave it disarmed and tell the operator why.
+    QStringList rearmed;
     const bool pmsOn = AppSettings::instance()
         .value(kPmsEnabledSetting, QStringLiteral("False")).toString()
             == QStringLiteral("True");
-    if (pmsOn && m_pmsEnable)
+    const bool pmsRearm = m_pmsRearm && m_pmsRearm->isChecked();
+    if (pmsOn && pmsRearm && m_pmsEnable) {
         m_pmsEnable->setChecked(true); // fires setPmsEnabled() via the toggled connection
+        if (m_pms->isEnabled()) {
+            rearmed << QStringLiteral("mailbox (PMS) %1").arg(m_pms->localAddress().toString());
+            appendSystemLine(QStringLiteral(
+                "Mailbox (PMS) re-armed at startup (unattended re-arm is on)."));
+        }
+    } else if (pmsOn) {
+        appendSystemLine(QStringLiteral(
+            "Mailbox (PMS) was enabled last session and has been left disarmed. "
+            "Enable it to listen, or tick \"Re-arm at startup\" for an unattended station."));
+    }
     refreshPmsStatus();
 
     // Restore TNC Terminal state.
@@ -1385,13 +1405,27 @@ Ax25HfPacketDecodeDialog::Ax25HfPacketDecodeDialog(AudioEngine* audio,
     refreshTerminalHeardCombo();
 
     // Restore APRS client state. Config is pushed into the beacon/messenger
-    // without persisting (it just came FROM settings); the beacon enable
-    // checkbox fires its toggled handler, which arms the interval timer but
-    // never transmits by itself — the first on-air beacon needs the operator
-    // (Beacon Now) or the timer.
+    // without persisting (it just came FROM settings). The beacon enable
+    // checkbox arms the interval timer, and that timer transmits — so, as for
+    // the mailbox above, a saved beaconEnabled re-arms at launch only under
+    // the operator's explicit unattended opt-in (Principle VI).
     applyAprsConfigFromUi(false);
-    if (AprsSettings::beaconEnabled() && m_aprsBeaconEnable)
-        m_aprsBeaconEnable->setChecked(true);
+    if (AprsSettings::beaconEnabled() && m_aprsBeaconEnable) {
+        if (AprsSettings::beaconRearmOnStartup()) {
+            m_aprsBeaconEnable->setChecked(true);
+            rearmed << QStringLiteral("APRS beacon every %1 min")
+                           .arg(AprsSettings::beaconIntervalMinutes());
+            appendSystemLine(QStringLiteral(
+                "APRS beacon re-armed at startup (unattended re-arm is on)."));
+        } else {
+            appendSystemLine(QStringLiteral(
+                "APRS beacon was enabled last session and has been left disarmed. "
+                "Enable it to beacon, or tick \"Re-arm at startup\" for an unattended station."));
+        }
+    }
+    if (!rearmed.isEmpty())
+        m_startupRearmSummary = QStringLiteral("Re-armed at startup: %1.")
+                                    .arg(rearmed.join(QStringLiteral(", ")));
     handleGpsUpdate();
     refreshAprsStationTable();
     updateAprsEnvelopeButton();
@@ -3659,6 +3693,14 @@ void Ax25HfPacketDecodeDialog::buildAprsUi(QWidget* page, QVBoxLayout* pageLayou
     markTxKeying(m_aprsBeaconNow);   // transmits an APRS beacon → keys TX (#3646)
     config->addWidget(m_aprsBeaconNow, 1, 6);
     config->setColumnStretch(5, 1);
+    // Row 3 (below the position row): unattended re-arm opt-in, under BEACON.
+    m_aprsBeaconRearm = new QCheckBox(QStringLiteral("Re-arm beacon at startup"), configFrame);
+    m_aprsBeaconRearm->setToolTip(QStringLiteral(
+        "Unattended station: if the beacon was enabled when ArtemisSDR-NXT closed, "
+        "enable it again at the next launch, even with this window hidden. "
+        "Off: the beacon always starts disarmed."));
+    m_aprsBeaconRearm->setChecked(AprsSettings::beaconRearmOnStartup());
+    config->addWidget(m_aprsBeaconRearm, 3, 3, 1, 4);
 
     // Position source row: GPS readout plus the manual fallback fields.
     auto* posRow = new QHBoxLayout;
@@ -3857,6 +3899,8 @@ void Ax25HfPacketDecodeDialog::buildAprsUi(QWidget* page, QVBoxLayout* pageLayou
             this, [this] { applyAprsConfigFromUi(true); });
     connect(m_aprsBeaconEnable, &QCheckBox::toggled,
             this, [this](bool) { applyAprsConfigFromUi(true); });
+    connect(m_aprsBeaconRearm, &QCheckBox::toggled,
+            this, [](bool on) { AprsSettings::setBeaconRearmOnStartup(on); });
     connect(m_aprsBeaconInterval, qOverload<int>(&QSpinBox::valueChanged),
             this, [this](int) { applyAprsConfigFromUi(true); });
     connect(m_aprsBeaconText, &QLineEdit::editingFinished,
@@ -4312,6 +4356,13 @@ QWidget* Ax25HfPacketDecodeDialog::buildMailboxPage()
     mboxLayout->addWidget(m_pmsEnable);
     m_pmsBeaconEnable = new QCheckBox(QStringLiteral("Send hourly beacon"), mboxCell);
     mboxLayout->addWidget(m_pmsBeaconEnable);
+    m_pmsRearm = new QCheckBox(QStringLiteral("Re-arm at startup"), mboxCell);
+    m_pmsRearm->setToolTip(QStringLiteral(
+        "Unattended station: if the mailbox was enabled when ArtemisSDR-NXT closed, "
+        "enable it again at the next launch, even with this window hidden. An armed "
+        "mailbox transmits on its own (answers callers, retries, hourly beacon). "
+        "Off: the mailbox always starts disarmed."));
+    mboxLayout->addWidget(m_pmsRearm);
     controls->addWidget(mboxCell, 1);
 
     auto* callCell = panel(QStringLiteral("ControlCell"), controlsFrame);
@@ -4404,6 +4455,14 @@ QWidget* Ax25HfPacketDecodeDialog::buildMailboxPage()
     m_pmsBeaconEnable->setChecked(AppSettings::instance()
         .value(kPmsBeaconEnabledSetting, QStringLiteral("False")).toString()
             == QStringLiteral("True"));
+    m_pmsRearm->setChecked(AppSettings::instance()
+        .value(kPmsRearmOnStartupSetting, QStringLiteral("False")).toString()
+            == QStringLiteral("True"));
+    connect(m_pmsRearm, &QCheckBox::toggled, this, [](bool on) {
+        AppSettings::instance().setValue(kPmsRearmOnStartupSetting,
+            on ? QStringLiteral("True") : QStringLiteral("False"));
+        AppSettings::instance().save();
+    });
 
     return page;
 }

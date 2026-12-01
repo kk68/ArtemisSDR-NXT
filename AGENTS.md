@@ -154,10 +154,11 @@ When helping with AetherSDR:
 - **Read the ArtemisSDR-NXT Constitution before writing or reviewing code.**
   Canonical source: `.specify/memory/constitution.md`. Byte-identical
   mirror at `CONSTITUTION.md` in repo root for discoverability. 14
-  principles total (constitution v2.0.0): 7 ArtemisSDR-NXT-domain governance
+  principles total (constitution v2.1.0): 7 ArtemisSDR-NXT-domain governance
   principles (FlexLib authority, radio-authoritative live state,
   radio-persistable settings, clean-room contributions, per-feature
-  config ownership, transmit-on-intent, boundary input validation) + 7
+  config ownership, transmit-on-intent incl. operator-armed protocol
+  sessions, boundary input validation) + 7
   defensive engineering principles adopted from Cisco's
   [Foundry Constitution](https://github.com/CiscoDevNet/foundry-security-spec/blob/main/constitution.md)
   (Evidence Over Assertion, Surface Only What Survives, Claims Are

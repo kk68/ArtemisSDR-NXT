@@ -1,14 +1,14 @@
 <!--
 SYNC IMPACT REPORT — maintained by /speckit.constitution
 ═══════════════════════════════════════════════════════
-Version change   : 1.1.0 → 2.0.0  [MAJOR: 5 ArtemisSDR-NXT-domain implementation conventions removed (relocated to AGENTS.md); 5 new governance principles added in their place. Net 14 principles, no gaps.]
-Principles       : Removed (now AGENTS.md pointers): the conventions formerly at II (MeterSmoother), III (User-Facing UI Labels), IV (BandPlanManager), VI (CHAIN Widget), VII (Auto-Generated Contributors). Added: +II The Radio Is Authoritative On Live State, +III Radio-Persistable Settings Live On The Radio, +IV Every Contribution Is Clean-Room, +VI ArtemisSDR-NXT Never Transmits Without Operator Intent, +VII Untrusted Input Is Validated At The Boundary. Retained: I FlexLib Authority and VIII–XIV (Foundry defensive set) unchanged; V kept its numeral but was rewritten/retitled — now "Each Feature Owns Its Configuration As A Single Object" (reframed from a nested-JSON convention to a config-ownership governance invariant; the nested-JSON substance is unchanged, so "Principle V." citations stay valid).
-Sections changed : Core Principles — old II/III/IV/VI/VII removed, new II/III/IV/VI/VII added; V rewritten/retitled (convention → governance invariant); I and VIII–XIV unchanged; Foundry-adopted note unchanged.
-Citation note    : Prior "Principle <N>." references to I, V, and VIII–XIV remain valid (V's numeral and nested-JSON substance are unchanged). References to II/III/IV/VI/VII now denote the NEW principles, not the relocated conventions — a deliberate refill of the numerals; a clean renumber is deferred to a later revision.
-Downstream re-check      : .specify/memory/constitution.md (byte mirror) ⟳  AGENTS.md (count still 14; domain-principle list changes; relocated conventions added as pointers) ⟳  CONTRIBUTING.md (count still 14; domain list changes) ⟳  README.md / GEMINI.md / .github/copilot-instructions.md / .github/PULL_REQUEST_TEMPLATE.md (count + stale "Principle II/IV" example citations) ⟳
-Follow-up TODOs  : a future revision may renumber to retire the refilled-numeral ambiguity; pre-commit check to enforce .specify/memory/constitution.md ≡ CONSTITUTION.md byte-equality
-Last sync        : 2026-06-14
-Rationale        : The conventions formerly at II/III/IV/VI/VII were ArtemisSDR-NXT-domain implementation guidance ("use this class, read from that manager") rather than governance principles encoding a cross-cutting failure mode; they move to AGENTS.md as pointers. The five new principles ARE governance invariants: radio-as-source-of-truth (live state and saved settings), clean-room provenance, transmit-only-on-intent, and boundary validation of untrusted input — each encoding a failure this project must never ship. Principle V was also rewritten — from "use nested JSON" guidance into the invariant beneath it (each feature owns its configuration as one self-contained, defaultable, atomically-writable object), the integrity pair to Principle XIV. I and VIII–XIV keep their numerals and meaning, and V keeps its numeral and nested-JSON substance, so their prior citations stay valid.
+Version change   : 2.0.0 → 2.1.0  [MINOR: Principle VI scope clarified — adds the "Operator-armed sessions" carve-out with five binding conditions. The normative direction is unchanged: ArtemisSDR-NXT still never transmits without operator intent. Principle count unchanged at 14.]
+Principles       : VI amended (new "Operator-armed sessions" paragraph and numbered conditions 1–5; one clause added to the intent list; second rationale paragraph added). All other principles unchanged.
+Sections changed : Core Principles → VI only. Header version field.
+Citation note    : "Principle VI." citations remain valid; the carve-out narrows what counts as a violation for delegated protocol keying and does not renumber anything.
+Downstream re-check      : .specify/memory/constitution.md (byte mirror) ✔  AGENTS.md (version reference v2.0.0 → v2.1.0; VI summary now names operator-armed sessions) ✔  CONTRIBUTING.md (count still 14; no VI wording) ✔  CLAUDE.md (pointer-only; no change) ✔
+Follow-up TODOs  : migrate the flat PMS AppSettings keys (incl. the new AetherModemPmsRearmOnStartup) into a nested-JSON blob per Principle V; a persistent main-window "TX armed" indicator for hidden transmitting services (today: dialog state + launch status-bar notice); a future revision may renumber to retire the refilled-numeral ambiguity; pre-commit check to enforce .specify/memory/constitution.md ≡ CONSTITUTION.md byte-equality
+Last sync        : 2026-12-01
+Rationale        : Amendment scenario (Governance → Amendment, step 1): read literally, VI forbids "automatic retry" and "timer" keying, yet the shipped AX.25 mailbox (src/core/pms, src/core/tnc/Ax25Connection) must answer connect requests, retransmit on T1 up to N2, and send its idle disconnect to function at all. Forbidding that produces a worse outcome than allowing it: links stall mid-transfer while the far station keeps retrying into silence (more RF, not less), and a mailbox that cannot disconnect stays locked to one caller. The same holds for every planned ARQ modem host (Data2G, ARDOP, VARA-compatible TNC). The amendment makes delegated protocol keying explicitly legitimate under five checkable conditions — explicit arming, opt-in-only re-arm at launch (default disarmed), visible and one-action revocable, bounded, through the single serialized TX path — so a reviewer can verify compliance rather than argue intent. The same change ships the code that brings the mailbox listener, mailbox beacon, and APRS beacon into condition 1: they previously re-armed silently from saved settings at launch, even with the modem window hidden.
 ═══════════════════════════════════════════════════════
 This block is regenerated on every constitution change; do not hand-edit below the rule.
 -->
@@ -17,7 +17,7 @@ This block is regenerated on every constitution change; do not hand-edit below t
 
 | Field | Value |
 |---|---|
-| **Version** | 2.0.0 |
+| **Version** | 2.1.0 |
 | **Status** | `STABLE` |
 | **Applies to** | All ArtemisSDR-NXT contributions: source code, documentation, automation, release artifacts |
 
@@ -174,9 +174,38 @@ ArtemisSDR-NXT never keys the transmitter on its own: not on a timer, not
 as a side effect of a status update or model change, not to recover or
 resync a state, not as an automatic retry. Every emission traces to a
 deliberate operator action — PTT, a tune request, a keyer or beacon
-the operator explicitly started. Any code path that can transmit fails
-closed: if the operator's intent to transmit is not unambiguous, it
-does not key.
+the operator explicitly started, or a session the operator armed (below).
+Any code path that can transmit fails closed: if the operator's intent
+to transmit is not unambiguous, it does not key.
+
+**Operator-armed sessions.** The operator may delegate keying to a
+protocol engine by deliberately arming it: connecting an external
+client over CAT, TCI, or KISS; starting an outbound connect; or enabling
+a listener such as a mailbox, digipeater, or modem host. While armed,
+the engine may transmit what its protocol requires — acknowledgements,
+bounded retransmissions, answers to incoming connects, disconnects, and
+the beacons the operator configured — without a fresh operator action
+for each emission, provided that:
+
+1. Arming is an explicit operator action. A service is restored to the
+   armed state at application launch only when the operator has
+   separately and explicitly opted that service into unattended re-arm,
+   and every such re-arm is announced where the operator will see it.
+   The default is to start disarmed.
+2. The armed state is visible, and one operator action disarms it and
+   stops further keying immediately.
+3. Every retry, session, and listen period is bounded (retry limit,
+   timeouts). No unbounded transmit loop exists.
+4. All keying still passes through the backend's single serialized TX
+   path, and fails closed on fault, disconnect, or loss of the radio.
+5. Tests and simulation remain structurally unable to key real hardware.
+
+The timer, retry, and recovery prohibitions above still apply to
+everything outside an armed session. Unattended operation (gateway,
+digipeater, auto-answering listener) is the operator's responsibility
+under their licensing authority's automatic-control rules.
+ArtemisSDR-NXT provides the controls; it does not make the legal
+judgement.
 
 *Why this is inviolable: a transmission the operator never asked for
 puts a signal on the air under their callsign and their legal
@@ -185,6 +214,15 @@ A client that can key the radio as a side effect — a stray retry, a
 state-recovery path, a misfired timer — makes a software defect
 transmit on the operator's license. Transmit is the one action where,
 if intent is in any doubt, the only safe choice is not to.*
+
+*Why armed sessions are carved out rather than forbidden: a link
+protocol (AX.25 connected mode, ARQ modems, Winlink-style sessions)
+cannot work without acknowledging and retransmitting. Forbidding that
+does not reduce emissions — it stalls the link mid-transfer while the
+far station keeps retrying into silence, and a mailbox that cannot
+send its own idle disconnect stays locked to one caller. The carve-out
+keeps delegated keying deliberate, visible, bounded, and revocable,
+which is what the principle protects.*
 
 ### VII. Untrusted Input Is Validated At The Boundary
 

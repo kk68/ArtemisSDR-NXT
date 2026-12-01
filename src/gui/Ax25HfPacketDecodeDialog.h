@@ -144,6 +144,13 @@ public:
     QJsonObject automationCommand(const QString& verb, const QString& action,
                                   const QString& value);
 
+    // Transmitting services (mailbox, APRS beacon) this dialog re-armed from
+    // saved settings at construction because the operator opted them into
+    // "Re-arm at startup". Empty when nothing was re-armed. MainWindow shows
+    // it when the dialog is built hidden at launch, so an unattended re-arm is
+    // never silent (Constitution Principle VI, operator-armed sessions).
+    QString startupRearmSummary() const { return m_startupRearmSummary; }
+
 protected:
     // Command history (Up/Down) on the terminal input line.
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -343,6 +350,7 @@ private:
     QComboBox* m_aprsSymbol{nullptr};
     QLineEdit* m_aprsPath{nullptr};
     QCheckBox* m_aprsBeaconEnable{nullptr};
+    QCheckBox* m_aprsBeaconRearm{nullptr};   // unattended re-arm opt-in
     QSpinBox* m_aprsBeaconInterval{nullptr};
     QLineEdit* m_aprsBeaconText{nullptr};
     QPushButton* m_aprsBeaconNow{nullptr};
@@ -394,6 +402,8 @@ private:
     QLineEdit* m_pmsAliasCall{nullptr};
     QLineEdit* m_pmsWelcome{nullptr};
     QCheckBox* m_pmsBeaconEnable{nullptr};
+    QCheckBox* m_pmsRearm{nullptr};          // unattended re-arm opt-in
+    QString m_startupRearmSummary;
     QLineEdit* m_pmsBeaconText{nullptr};
     QLabel* m_pmsStatusDot{nullptr};
     QLabel* m_pmsStatusValue{nullptr};

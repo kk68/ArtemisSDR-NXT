@@ -53,6 +53,7 @@
 
 #include <QCoreApplication>
 #include <QMessageBox>
+#include <QStatusBar>
 #include <QTimer>
 
 #include <algorithm>
@@ -141,6 +142,11 @@ void MainWindow::startKissTncOnStartupIfConfigured()
 #ifdef HAVE_MQTT
     m_ax25HfPacketDecodeDialog->setMqttClient(m_mqttClient);
 #endif
+    // The window is hidden, so its log is not visible: surface any
+    // unattended re-arm of a transmitting service here instead (Principle VI).
+    const QString rearm = dlg->startupRearmSummary();
+    if (!rearm.isEmpty())
+        statusBar()->showMessage(QStringLiteral("ArtemisModem: %1").arg(rearm), 15000);
 }
 
 Ax25HfPacketDecodeDialog* MainWindow::ensureAx25HfPacketDecodeDialog()
