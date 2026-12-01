@@ -49,6 +49,9 @@ signals:
     // Emitted when the operator commits a new status message. MainWindow
     // forwards it to FreeDvClient::updateMessage() on the client's thread.
     void messageChanged(const QString& message);
+    // The operator double-clicked a station: tune the active slice to its
+    // reported dial frequency and, for a RADE station, start RADE there.
+    void stationTuneRequested(double mhz, const QString& mode, const QString& callsign);
 
 private slots:
     void onSliceFrequencyChanged(double mhz);

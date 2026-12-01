@@ -1746,6 +1746,7 @@ private:
     QMetaObject::Connection m_radeDaxReconcileConn;  // RADE slice dax= change → move the Rade hold
     QMetaObject::Connection m_freedvMoxConn;
     QMetaObject::Connection m_radeMoxFallbackConn;
+    QMetaObject::Connection m_radeSliceAudioConn;    // seam backends: per-slice RX audio → RADE
     QString m_lastRadeRxCallsign;
     bool m_radeEooPending{false};
     bool m_radeTxActive{false};

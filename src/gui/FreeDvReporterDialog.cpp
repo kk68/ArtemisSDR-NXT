@@ -225,6 +225,21 @@ void FreeDvReporterDialog::buildBody()
     m_table = new QTableView;
     m_table->setModel(m_proxy);
     m_table->setSortingEnabled(true);
+    m_table->setToolTip(tr("Double-click a station to tune to it (RADE stations start RADE)."));
+    connect(m_table, &QTableView::doubleClicked, this, [this](const QModelIndex& proxyIndex) {
+        if (!proxyIndex.isValid() || !m_proxy || !m_model)
+            return;
+        const int row = m_proxy->mapToSource(proxyIndex).row();
+        const double mhz = m_model->index(row, FreeDvReporterModel::MHz)
+                               .data(Qt::UserRole).toDouble();
+        if (mhz <= 0.0)
+            return;   // station has not reported a frequency
+        const QString mode = m_model->index(row, FreeDvReporterModel::Mode)
+                                 .data(Qt::DisplayRole).toString();
+        const QString call = m_model->index(row, FreeDvReporterModel::Callsign)
+                                 .data(Qt::DisplayRole).toString();
+        emit stationTuneRequested(mhz, mode, call);
+    });
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);

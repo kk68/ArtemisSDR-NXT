@@ -7595,6 +7595,12 @@ void AudioEngine::onStreamInputBlock(const QByteArray& float32Stereo)
     if (!m_hostModulation || !m_streamInDigitalTx.load(std::memory_order_relaxed)) {
         return;
     }
+    // Built-in RADE owns the TX slice's audio for its whole session, not just
+    // while it is emitting: a cable feed slipping in before the first RADE
+    // frame of an over would corrupt the start of the transmission.
+    if (m_radeMode.load(std::memory_order_acquire)) {
+        return;
+    }
     // The engine's own modem (AX.25 / RADE) owns TX audio right now.
     if (m_internalModemTxTimer.isValid()
         && m_internalModemTxTimer.elapsed() < kInternalModemTxWindowMs) {

@@ -326,9 +326,18 @@ void MainWindow::activateRADE(int sliceId)
     // Declining is the honest answer, not merely the safe one. A backend that
     // demodulates in-process could carry RADE over the seam one day, but nothing
     // routes modem audio there today, so there is no path to take.
-    if (!m_radioModel.panStream()) {
-        qCWarning(lcRade) << "MainWindow: RADE needs DAX audio, which this radio"
-                          << "does not provide — refusing to activate on slice"
+    //
+    // A backend that demodulates in this process (SunSDR, ANAN, HL2, Icom) now
+    // carries RADE over the seam: receive from IRadioBackend's per-slice,
+    // pre-mute sliceAudioFrameReady, transmit through sendModemTxAudio(), which
+    // on such a backend lands in submitTxAudio() exactly as ArtemisModem AFSK
+    // and Stream In do (on-air verified on SunSDR2 DX and ANAN-7000DLE).
+    const RadioCapabilities radeCaps = m_radioModel.backendCapabilities();
+    const bool radeOverSeam = !m_radioModel.panStream()
+        && radeCaps.takesTxAudioOverSeam && radeCaps.canTransmit;
+    if (!m_radioModel.panStream() && !radeOverSeam) {
+        qCWarning(lcRade) << "MainWindow: RADE needs DAX audio or seam audio, neither"
+                          << "of which this radio provides — refusing to activate on slice"
                           << sliceId;
         // Un-stick the control that asked. RADE is selected by a TOGGLE
         // (RxApplet/VfoWidget::radeActivated), not by the slice mode — it runs
@@ -347,9 +356,9 @@ void MainWindow::activateRADE(int sliceId)
                 applet->setRadeActive(false);
         }
         QMessageBox::warning(this, tr("RADE Unavailable"),
-            tr("RADE needs DAX audio, which this radio does not provide.\n\n"
-               "RADE's modem receives on a DAX channel, and only a FlexRadio "
-               "offers one."));
+            tr("RADE needs this radio's receive and transmit audio, and this "
+               "radio provides neither DAX channels nor transmit audio from "
+               "this computer."));
         return;
     }
 
@@ -370,7 +379,9 @@ void MainWindow::activateRADE(int sliceId)
 
     // Set radio mode to DIGU/DIGL (passthrough for OFDM modem).
     // Use band convention from BandDefs to pick sideband — 60m is USB
-    // despite being below 10 MHz (#875).
+    // despite being below 10 MHz (#875). This IS the FreeDV convention:
+    // qso.freedv.org lists 160/80/40 m calling frequencies as LSB (7.177 LSB)
+    // and 60 m / 20 m and up as USB. Do not force DIGU on every band.
     double freqMhz = s->frequency();
     QString mode = "DIGU";
     for (const auto& band : AetherSDR::kBands) {
@@ -510,9 +521,14 @@ void MainWindow::activateRADE(int sliceId)
                 m_audio->setTransmitting(false);
             }, Qt::QueuedConnection);
 
-        constexpr int kEooPlaybackMs = RADEEngine::kEooFrameMs
-                                     + RADEEngine::kEooSilenceTailMs
-                                     + RADEEngine::kEooTransportMarginMs;
+        // A seam backend queues transmit audio host-side before it reaches
+        // the PA (SunSDR: 32 x 5.12 ms ~= 164 ms); hold the carrier long
+        // enough for the EOO frame to drain out of that queue too.
+        constexpr int kSeamTxQueueMarginMs = 200;
+        const int kEooPlaybackMs = RADEEngine::kEooFrameMs
+                                 + RADEEngine::kEooSilenceTailMs
+                                 + RADEEngine::kEooTransportMarginMs
+                                 + (m_radioModel.panStream() ? 0 : kSeamTxQueueMarginMs);
         qCDebug(lcRade) << "MainWindow: RADE eooFinished — deferring xmit 0 by"
                         << kEooPlaybackMs << "ms for EOO playback";
         QTimer::singleShot(kEooPlaybackMs, this, [this]() {
@@ -551,12 +567,25 @@ void MainWindow::activateRADE(int sliceId)
     // Filter by the RADE slice's DAX channel so other slices' DAX audio is ignored.
     // Look up the channel live so it tracks if the user changes DAX assignment.
     int sid = sliceId;
-    connect(m_radioModel.panStream(), &PanadapterStream::daxAudioReady,
-            m_radeEngine, [this, sid](int channel, const QByteArray& pcm) {
-        auto* s = m_radioModel.slice(sid);
-        if (s && channel == s->daxChannel())
-            m_radeEngine->feedRxAudio(channel, pcm);
-    }, Qt::QueuedConnection);
+    if (radeOverSeam) {
+        // Seam backend: the slice's own demodulated audio, PRE-mute (the
+        // slice is muted above so the raw modem hiss leaves the speaker, and
+        // per the IRadioBackend contract that mute does not reach this
+        // signal). Same 24 kHz stereo float32 the DAX path delivers; the
+        // engine only decodes its "channel 1".
+        m_radeSliceAudioConn = connect(&m_radioModel, &RadioModel::backendSliceAudioFrameReady,
+                m_radeEngine, [this, sid](int audioSliceId, const QByteArray& pcm) {
+            if (audioSliceId == sid && m_radeEngine)
+                m_radeEngine->feedRxAudio(1, pcm);
+        }, Qt::QueuedConnection);
+    } else {
+        connect(m_radioModel.panStream(), &PanadapterStream::daxAudioReady,
+                m_radeEngine, [this, sid](int channel, const QByteArray& pcm) {
+            auto* s = m_radioModel.slice(sid);
+            if (s && channel == s->daxChannel())
+                m_radeEngine->feedRxAudio(channel, pcm);
+        }, Qt::QueuedConnection);
+    }
     connect(m_radeEngine, &RADEEngine::rxSpeechReady,
             m_audio, &AudioEngine::feedDecodedSpeech, Qt::QueuedConnection);
 
@@ -565,7 +594,8 @@ void MainWindow::activateRADE(int sliceId)
     // DAX bridge) already holds the channel; registration comes from
     // RadioModel's central status path — RADE's old private registration hook
     // had no client_handle filter and could adopt a foreign client's stream.
-    {
+    // Flex only: a seam backend has no DAX channels to hold.
+    if (!radeOverSeam) {
         SliceModel* radeSlice = m_radioModel.slice(sliceId);
         int daxCh = radeSlice ? radeSlice->daxChannel() : 0;
         if (daxCh >= 1 && daxCh <= 8) {
@@ -725,8 +755,10 @@ void MainWindow::deactivateRADE()
                    m_radeEngine, nullptr);
         disconnect(m_radeEngine, &RADEEngine::txModemReady,
                    m_audio, nullptr);
-        disconnect(m_radioModel.panStream(), &PanadapterStream::daxAudioReady,
-                   m_radeEngine, nullptr);
+        if (m_radioModel.panStream())
+            disconnect(m_radioModel.panStream(), &PanadapterStream::daxAudioReady,
+                       m_radeEngine, nullptr);
+        disconnect(m_radeSliceAudioConn);
         disconnect(m_radeEngine, &RADEEngine::rxSpeechReady,
                    m_audio, nullptr);
         disconnect(m_radeEngine, &RADEEngine::eooFinished,
@@ -1004,6 +1036,36 @@ void MainWindow::showFreeDvReporter()
         connect(m_freedvClient, &FreeDvClient::reportingStateChanged,
                 m_freedvReporterDialog, &FreeDvReporterDialog::setReportingActive,
                 Qt::QueuedConnection);
+        // Double-click a station: tune there through the same path DX-cluster
+        // spots use (lock / SWR-sweep guards, pan follow), then start RADE for
+        // a RADE station. RADE picks the band's sideband and its 1.5 kHz
+        // filter itself, so it is (re)activated AFTER the tune.
+        connect(m_freedvReporterDialog, &FreeDvReporterDialog::stationTuneRequested,
+                this, [this](double mhz, const QString& mode, const QString& call) {
+            SliceModel* sl = activeSlice();
+            if (!sl)
+                return;
+            applyTuneRequest(sl, mhz, TuneIntent::AbsoluteJump, "freedv-reporter");
+            if (std::abs(sl->frequency() - mhz) > 0.0005)
+                return;   // tune was blocked (slice lock, SWR sweep): leave modes alone
+#ifdef HAVE_RADE
+            if (mode.contains(QStringLiteral("RADE"), Qt::CaseInsensitive)) {
+                const int id = sl->sliceId();
+                // Already running here: restart so the sideband and filter
+                // follow the new band (activateRADE() ignores a duplicate).
+                if (m_radeSliceId == id && m_radeEngine && m_radeEngine->isActive())
+                    deactivateRADE();
+                activateRADE(id);
+                statusBar()->showMessage(
+                    tr("FreeDV: %1 on %2 MHz, RADE on").arg(call).arg(mhz, 0, 'f', 4), 6000);
+                return;
+            }
+#endif
+            statusBar()->showMessage(
+                tr("FreeDV: tuned to %1 on %2 MHz. Their mode is %3; ArtemisSDR-NXT decodes RADE only.")
+                    .arg(call).arg(mhz, 0, 'f', 4).arg(mode.isEmpty() ? tr("unknown") : mode),
+                10000);
+        });
         // Seed: reporting may already be on when the dialog is first opened.
         m_freedvReporterDialog->setReportingActive(
             m_freedvClient->isReportingEnabled());
