@@ -28,6 +28,7 @@
 #include "TxCaptureHealthTracker.h"
 #include "SpectralNR.h"
 #include "OpusTxPacer.h"
+#include "StreamTiming.h"
 
 class QMediaDevices;
 
@@ -64,6 +65,7 @@ class WsprBeacon;
 class QuindarLocalSink;
 class CwSidetoneGenerator;
 class StreamOutputSink;
+class StreamInputSource;
 #ifdef __APPLE__
 class MacNRFilter;
 #endif
@@ -135,6 +137,29 @@ public:
     Q_INVOKABLE void setStreamOutput(bool enabled, const QString& deviceDescription,
                                      bool includeTx, float gainDb);
     bool streamOutputRunning() const;
+    // VAC-style timing for Stream Out (sample rate 0 = Auto, device buffer,
+    // ring = mix FIFO capacity). Persists StreamOutRateHz / StreamOutBufferMs /
+    // StreamOutRingMs and reopens a running sink. Audio worker thread (#502).
+    Q_INVOKABLE void setStreamOutputTiming(int rateHz, int bufferMs, int ringMs);
+    // "Stream In": the capture twin of Stream Out. Captures a second input
+    // device (a virtual cable a soundcard modem such as VARA, fldigi or
+    // WSJT-X plays into) and uses it as transmit audio — through the same
+    // feedDaxTxAudio() entry TCI uses, so the mic steps aside and the voice
+    // DSP chain is bypassed — but ONLY while (a) the TX slice is in a digital
+    // mode (setStreamInDigitalTx) and (b) the backend takes TX audio from this
+    // computer (hostModulation(): SunSDR, HL2, ANAN, Icom; never Flex, whose
+    // DAX TX belongs to SmartSDR DAX2 on Windows). Stream In NEVER keys the
+    // radio: keying stays with CAT/TCI/PTT (Constitution Principle VI).
+    // Persists the StreamIn* AppSettings keys.
+    // Q_INVOKABLE: must run on the audio worker thread (#502)
+    Q_INVOKABLE void setStreamInput(bool enabled, const QString& deviceDescription,
+                                    float gainDb);
+    Q_INVOKABLE void setStreamInDigitalTx(bool txSliceIsDigital);
+    // VAC-style timing for Stream In (sample rate 0 = Auto, device buffer,
+    // ring = prefill per transmission). Persists StreamInRateHz /
+    // StreamInBufferMs / StreamInRingMs and reopens a running source.
+    Q_INVOKABLE void setStreamInputTiming(int rateHz, int bufferMs, int ringMs);
+    bool streamInputRunning() const;
 
     // TX (microphone) – capture audio and send VITA-49 packets to radio
     Q_INVOKABLE bool startTxStream(const QHostAddress& radioAddress, quint16 radioPort);
@@ -533,6 +558,7 @@ public:
     // Stream Out settings are read in the constructor and applied lazily on
     // the audio thread at the first RX drain (the sink must live there).
     void loadStreamOutputSettings();
+    void loadStreamInputSettings();
 
     // Post-Client-EQ audio tap for the editor's FFT analyzer.  Exposes
     // a rolling mono buffer filled on the audio thread; UI thread copies
@@ -1016,10 +1042,24 @@ private:
     QString m_streamOutDevice;
     bool    m_streamOutIncludeTx{true};
     float   m_streamOutGainDb{0.0f};
+    StreamTiming m_streamOutTiming{0, 60, StreamTiming::kOutDefaultRingMs};
     bool    m_streamOutApplyPending{false};
     bool    startStreamOutput();
     void    stopStreamOutput();
     void    applyPendingStreamOutput();
+
+    // Stream In (virtual cable -> TX audio) capture source — audio worker
+    // thread only, applied lazily from the RX drain like Stream Out.
+    std::unique_ptr<StreamInputSource> m_streamIn;
+    bool    m_streamInEnabled{false};
+    QString m_streamInDevice;
+    float   m_streamInGainDb{0.0f};
+    StreamTiming m_streamInTiming{0, 60, StreamTiming::kInDefaultRingMs};
+    bool    m_streamInApplyPending{false};
+    std::atomic<bool> m_streamInDigitalTx{false};
+    bool    startStreamInput();
+    void    stopStreamInput();
+    void    onStreamInputBlock(const QByteArray& float32Stereo);
 
     // TX
     QUdpSocket    m_txSocket;
@@ -1352,6 +1392,12 @@ private:
     // webcam mic that produces continuous ambient packets.
     QElapsedTimer m_tciAudioTimer;
     static constexpr qint64 kTciAudioActiveWindowMs = 200;
+    // Last time the engine's own modem (AX.25 AFSK, RADE) fed TX audio via
+    // sendModemTxAudio(). Stream In stands aside while this is fresh: a
+    // virtual cable delivers samples continuously (silence included) and
+    // would otherwise interleave with the internal modem's waveform.
+    QElapsedTimer m_internalModemTxTimer;
+    static constexpr qint64 kInternalModemTxWindowMs = 250;
     QTimer* m_wsprPumpTimer{nullptr};
     QElapsedTimer m_wsprPumpClock;
     qint64 m_wsprPumpedFrames{0};

@@ -4469,13 +4469,94 @@ QWidget* RadioSetupDialog::buildAudioTab()
     asioLayout->addLayout(asioButtons);
     asioLayout->addWidget(asioStatus);
 
+    // ── Stream Out / Stream In timing (VAC-style) ───────────────────────
+    // Sample rate, device buffer and ring buffer for one stream. Reads the
+    // <prefix>RateHz / BufferMs / RingMs keys and reports changes through
+    // onChange, debounced because every change reopens the device.
+    const auto addStreamTimingRow = [this](QVBoxLayout* layout, const QString& prefix,
+                                           const QString& streamName,
+                                           int ringMin, int ringMax, int ringDefault,
+                                           const QString& ringTip,
+                                           std::function<void(int, int, int)> onChange) {
+        auto& s = AppSettings::instance();
+        auto* row = new QHBoxLayout;
+
+        auto* rateLabel = new QLabel("Sample rate:");
+        rateLabel->setStyleSheet(kLabelStyle);
+        rateLabel->setFixedWidth(90);
+        auto* rate = new QComboBox;
+        AetherSDR::applyComboStyle(rate);
+        rate->addItem("Auto (48 kHz)", 0);
+        rate->addItem("44100 Hz", 44100);
+        rate->addItem("48000 Hz", 48000);
+        rate->addItem("96000 Hz", 96000);
+        const int savedRate = AetherSDR::StreamTiming::clampRate(
+            s.value(prefix + "RateHz", "0").toInt());
+        rate->setCurrentIndex(std::max(0, rate->findData(savedRate)));
+        rate->setAccessibleName(streamName + " sample rate");
+        rate->setToolTip(
+            "Rate this program opens the cable at. Set the same rate for the cable "
+            "in the Virtual Audio Cable control panel and in Windows Sound settings "
+            "(Advanced, Default Format). Auto tries 48 kHz first.");
+
+        auto* bufLabel = new QLabel("Buffer:");
+        bufLabel->setStyleSheet(kLabelStyle);
+        auto* buf = new QSpinBox;
+        buf->setRange(AetherSDR::StreamTiming::kMinBufferMs,
+                      AetherSDR::StreamTiming::kMaxBufferMs);
+        buf->setSuffix(" ms");
+        buf->setKeyboardTracking(false);
+        buf->setValue(std::clamp(s.value(prefix + "BufferMs", "60").toInt(),
+                                 AetherSDR::StreamTiming::kMinBufferMs,
+                                 AetherSDR::StreamTiming::kMaxBufferMs));
+        buf->setAccessibleName(streamName + " device buffer");
+        buf->setToolTip(
+            "Windows device buffer for this cable. Raise it if you hear clicks or "
+            "the modem reports dropouts; lower it for less delay. Default 60 ms.");
+
+        auto* ringLabel = new QLabel("Ring buffer:");
+        ringLabel->setStyleSheet(kLabelStyle);
+        auto* ring = new QSpinBox;
+        ring->setRange(ringMin, ringMax);
+        ring->setSuffix(" ms");
+        ring->setKeyboardTracking(false);
+        ring->setValue(std::clamp(
+            s.value(prefix + "RingMs", QString::number(ringDefault)).toInt(), ringMin, ringMax));
+        ring->setAccessibleName(streamName + " ring buffer");
+        ring->setToolTip(ringTip);
+
+        row->addWidget(rateLabel);
+        row->addWidget(rate);
+        row->addSpacing(12);
+        row->addWidget(bufLabel);
+        row->addWidget(buf);
+        row->addSpacing(12);
+        row->addWidget(ringLabel);
+        row->addWidget(ring);
+        row->addStretch();
+        layout->addLayout(row);
+
+        auto* debounce = new QTimer(rate);
+        debounce->setSingleShot(true);
+        debounce->setInterval(400);
+        connect(debounce, &QTimer::timeout, this, [rate, buf, ring, onChange]() {
+            onChange(rate->currentData().toInt(), buf->value(), ring->value());
+        });
+        connect(rate, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [debounce](int) { debounce->start(); });
+        connect(buf, QOverload<int>::of(&QSpinBox::valueChanged), this,
+                [debounce](int) { debounce->start(); });
+        connect(ring, QOverload<int>::of(&QSpinBox::valueChanged), this,
+                [debounce](int) { debounce->start(); });
+    };
+
     // ── Stream Out (OBS / virtual cable) ────────────────────────────────
     // A second, independent playback device that mirrors the processed RX
     // mix and the operator's processed TX audio while keyed, for OBS or any
     // other capture program. Every change is applied on the audio thread
     // through AudioEngine::setStreamOutput, which also persists the keys.
     {
-        auto* streamGroup = new QGroupBox("Stream Out (OBS / virtual cable)");
+        auto* streamGroup = new QGroupBox("Stream Out (receive audio → OBS or modem input)");
         AetherSDR::ThemeManager::instance().applyStyleSheet(streamGroup,
             "QGroupBox { border: 1px solid {{color.border.strong}}; border-radius: 4px; "
             "margin-top: 8px; padding-top: 12px; font-weight: bold; "
@@ -4487,7 +4568,8 @@ QWidget* RadioSetupDialog::buildAudioTab()
             "Mirrors the processed receive audio, and your processed transmit audio "
             "while keyed, to this playback device so OBS or another program can "
             "capture it. Pick a virtual cable such as VB-Audio CABLE Input or Virtual "
-            "Audio Cable Line 1, and capture that device in OBS.");
+            "Audio Cable Line 1, and capture that device in OBS, or set it as your "
+            "modem's input (VARA, fldigi, WSJT-X).");
         streamExplain->setWordWrap(true);
         AetherSDR::ThemeManager::instance().applyStyleSheet(streamExplain,
             "QLabel { color: {{color.text.secondary}}; font-size: 11px; }");
@@ -4525,6 +4607,13 @@ QWidget* RadioSetupDialog::buildAudioTab()
         streamDeviceRow->addWidget(streamDevice, 1);
         streamDeviceRow->addWidget(streamRefresh);
         streamLayout->addLayout(streamDeviceRow);
+
+        auto* streamRouteHint = new QLabel(
+            "→ Set your modem's INPUT (or OBS capture) to this cable.");
+        streamRouteHint->setContentsMargins(94, 0, 0, 0);
+        AetherSDR::ThemeManager::instance().applyStyleSheet(streamRouteHint,
+            "QLabel { color: {{color.text.primary}}; font-size: 11px; }");
+        streamLayout->addWidget(streamRouteHint);
 
         // Item data carries the raw description (what the engine stores);
         // a saved device that is not plugged in right now stays selectable
@@ -4576,6 +4665,30 @@ QWidget* RadioSetupDialog::buildAudioTab()
         streamLevelRow->addStretch();
         streamLayout->addLayout(streamLevelRow);
 
+        {
+            AudioEngine* timingAudio = m_audio;
+            addStreamTimingRow(streamLayout, "StreamOut", "Stream Out",
+                AetherSDR::StreamTiming::kOutMinRingMs,
+                AetherSDR::StreamTiming::kOutMaxRingMs,
+                AetherSDR::StreamTiming::kOutDefaultRingMs,
+                "Most audio Stream Out may queue before the oldest is dropped, i.e. "
+                "the largest delay the stream can build up. Default 250 ms.",
+                [timingAudio](int rateHz, int bufferMs, int ringMs) {
+                    if (!timingAudio) {
+                        const auto t = AetherSDR::StreamTiming::forOutput(rateHz, bufferMs, ringMs);
+                        auto& s = AppSettings::instance();
+                        s.setValue("StreamOutRateHz", QString::number(t.rateHz));
+                        s.setValue("StreamOutBufferMs", QString::number(t.bufferMs));
+                        s.setValue("StreamOutRingMs", QString::number(t.ringMs));
+                        s.save();
+                        return;
+                    }
+                    QMetaObject::invokeMethod(timingAudio, [timingAudio, rateHz, bufferMs, ringMs]() {
+                        timingAudio->setStreamOutputTiming(rateHz, bufferMs, ringMs);
+                    }, Qt::QueuedConnection);
+                });
+        }
+
         AudioEngine* audio = m_audio;
         const auto applyStreamOut = [audio, streamEnable, streamDevice,
                                      streamIncludeTx, streamLevel]() {
@@ -4609,6 +4722,206 @@ QWidget* RadioSetupDialog::buildAudioTab()
                 [refreshStreamDevices]() { refreshStreamDevices(); });
 
         pcLayout->addWidget(streamGroup);
+    }
+
+    // ── Stream In (virtual cable -> TX) ─────────────────────────────────
+    // The capture twin of Stream Out, for soundcard modems (VARA, fldigi,
+    // WSJT-X, ARDOP, ...): their transmit audio arrives on a virtual cable
+    // and is used as TX audio while the TX slice is in DIGU/DIGL/DFM. It
+    // never keys the radio — the modem keys through the CAT port (rigctld or
+    // TS-2000) or TCI, exactly as before. Applied on the audio thread via
+    // AudioEngine::setStreamInput, which also persists the keys.
+    {
+        auto* inGroup = new QGroupBox("Stream In (modem output → transmit audio)");
+        AetherSDR::ThemeManager::instance().applyStyleSheet(inGroup,
+            "QGroupBox { border: 1px solid {{color.border.strong}}; border-radius: 4px; "
+            "margin-top: 8px; padding-top: 12px; font-weight: bold; "
+            "color: {{color.text.secondary}}; }"
+            "QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }");
+        auto* inLayout = new QVBoxLayout(inGroup);
+
+        auto* inExplain = new QLabel(
+            "The return path for soundcard modems such as VARA, fldigi or WSJT-X. "
+            "Use two separate cables: the modem listens to the Stream Out cable "
+            "(receive audio) and plays its transmit audio into a second cable, which "
+            "you pick here. Example: Stream Out = Line 1, modem input = Line 1, modem "
+            "output = Line 2, Stream In = Line 2.\n"
+            "Used as transmit audio only while the TX slice is in DIGU, DIGL or DFM; "
+            "your microphone is used in all other modes. Stream In never keys the "
+            "radio: the modem keys through the CAT port (rigctld / TS-2000) or TCI. "
+            "Works on radios whose transmit audio comes from this computer (SunSDR, "
+            "Hermes Lite 2, ANAN, Icom); Flex radios keep DAX.");
+        inExplain->setWordWrap(true);
+        AetherSDR::ThemeManager::instance().applyStyleSheet(inExplain,
+            "QLabel { color: {{color.text.secondary}}; font-size: 11px; }");
+        inLayout->addWidget(inExplain);
+
+        auto& inSettings = AppSettings::instance();
+        const QString inCheckStyle =
+            "QCheckBox { color: {{color.text.primary}}; font-size: 12px; spacing: 8px; }"
+            + kCheckBoxIndicator;
+        auto* inEnable = new QCheckBox("Enable Stream In");
+        AetherSDR::ThemeManager::instance().applyStyleSheet(inEnable, inCheckStyle);
+        inEnable->setChecked(
+            inSettings.value("StreamInEnabled", "False").toString() == "True");
+        inEnable->setAccessibleName("Enable Stream In");
+        inEnable->setAccessibleDescription(
+            "Use the Stream In recording device as transmit audio in digital modes.");
+        inLayout->addWidget(inEnable);
+
+        auto* inDeviceRow = new QHBoxLayout;
+        auto* inDeviceLabel = new QLabel("Device:");
+        inDeviceLabel->setStyleSheet(kLabelStyle);
+        inDeviceLabel->setFixedWidth(90);
+        auto* inDevice = new QComboBox;
+        AetherSDR::applyComboStyle(inDevice);
+        inDevice->setAccessibleName("Stream In recording device");
+        inDevice->setAccessibleDescription(
+            "Recording device the modem plays its transmit audio into, normally a virtual cable.");
+        auto* inRefresh = new QPushButton("Refresh");
+        inRefresh->setAccessibleName("Refresh Stream In device list");
+        inRefresh->setAccessibleDescription("Re-read the list of recording devices.");
+        inDeviceRow->addWidget(inDeviceLabel);
+        inDeviceRow->addWidget(inDevice, 1);
+        inDeviceRow->addWidget(inRefresh);
+        inLayout->addLayout(inDeviceRow);
+
+        auto* inRouteHint = new QLabel(
+            "← Set your modem's OUTPUT to this cable. It must be a different cable "
+            "from Stream Out.");
+        inRouteHint->setWordWrap(true);
+        inRouteHint->setContentsMargins(94, 0, 0, 0);
+        AetherSDR::ThemeManager::instance().applyStyleSheet(inRouteHint,
+            "QLabel { color: {{color.text.primary}}; font-size: 11px; }");
+        inLayout->addWidget(inRouteHint);
+
+        const auto refreshInDevices = [inDevice]() {
+            const QString wanted = inDevice->currentIndex() >= 0
+                ? inDevice->currentData().toString()
+                : AppSettings::instance().value("StreamInDevice", "").toString();
+            const QSignalBlocker block(inDevice);
+            inDevice->clear();
+            // Never pre-select a real input: the first enumerated device is
+            // usually a mic or an interface loopback (which carries RX audio),
+            // and transmitting it by accident is worse than doing nothing.
+            inDevice->addItem("(choose the cable your modem plays into)", QString());
+            for (const QAudioDevice& dev : QMediaDevices::audioInputs()) {
+                inDevice->addItem(dev.description(), dev.description());
+            }
+            int idx = inDevice->findData(wanted);
+            if (idx < 0 && !wanted.isEmpty()) {
+                inDevice->addItem(wanted + " (not found)", wanted);
+                idx = inDevice->count() - 1;
+            }
+            inDevice->setCurrentIndex(idx >= 0 ? idx : 0);
+        };
+        refreshInDevices();
+
+        auto* inLevelRow = new QHBoxLayout;
+        auto* inLevelLabel = new QLabel("Level:");
+        inLevelLabel->setStyleSheet(kLabelStyle);
+        inLevelLabel->setFixedWidth(90);
+        auto* inLevel = new QDoubleSpinBox;
+        inLevel->setRange(-30.0, 10.0);
+        inLevel->setSingleStep(1.0);
+        inLevel->setDecimals(1);
+        inLevel->setSuffix(" dB");
+        inLevel->setValue(inSettings.value("StreamInGainDb", "0").toDouble());
+        inLevel->setAccessibleName("Stream In level");
+        inLevel->setAccessibleDescription(
+            "Gain applied to the modem audio before transmit, from -30 to +10 dB.");
+        inLevelRow->addWidget(inLevelLabel);
+        inLevelRow->addWidget(inLevel);
+        inLevelRow->addStretch();
+        inLayout->addLayout(inLevelRow);
+
+        {
+            AudioEngine* timingAudio = m_audio;
+            addStreamTimingRow(inLayout, "StreamIn", "Stream In",
+                AetherSDR::StreamTiming::kInMinRingMs,
+                AetherSDR::StreamTiming::kInMaxRingMs,
+                AetherSDR::StreamTiming::kInDefaultRingMs,
+                "Audio gathered at the start of each modem transmission before any "
+                "of it is sent, so the radio starts with a cushion and timing jitter "
+                "cannot open gaps in the modem's signal. Adds this much delay; modems "
+                "such as VARA allow for it. 0 = no ring. Default 60 ms.",
+                [timingAudio](int rateHz, int bufferMs, int ringMs) {
+                    if (!timingAudio) {
+                        const auto t = AetherSDR::StreamTiming::forInput(rateHz, bufferMs, ringMs);
+                        auto& s = AppSettings::instance();
+                        s.setValue("StreamInRateHz", QString::number(t.rateHz));
+                        s.setValue("StreamInBufferMs", QString::number(t.bufferMs));
+                        s.setValue("StreamInRingMs", QString::number(t.ringMs));
+                        s.save();
+                        return;
+                    }
+                    QMetaObject::invokeMethod(timingAudio, [timingAudio, rateHz, bufferMs, ringMs]() {
+                        timingAudio->setStreamInputTiming(rateHz, bufferMs, ringMs);
+                    }, Qt::QueuedConnection);
+                });
+        }
+
+        // Same device for both directions would loop keyed TX audio back into
+        // itself (Stream Out mirrors TX while keyed). VAC exposes one name per
+        // line for both directions, so equal descriptions catch that case.
+        auto* inLoopWarning = new QLabel(
+            "Stream In and Stream Out use the same cable. While keyed, Stream Out's "
+            "copy of your transmit audio would feed straight back into Stream In. "
+            "Use a separate cable (for example Line 1 out, Line 2 in).");
+        inLoopWarning->setWordWrap(true);
+        AetherSDR::ThemeManager::instance().applyStyleSheet(inLoopWarning,
+            "QLabel { color: {{color.accent.warning}}; font-size: 11px; }");
+        inLayout->addWidget(inLoopWarning);
+        const auto updateLoopWarning = [inEnable, inDevice, inLoopWarning]() {
+            auto& s = AppSettings::instance();
+            const bool outOn = s.value("StreamOutEnabled", "False").toString() == "True";
+            const QString outDev = s.value("StreamOutDevice", "").toString();
+            const QString inDev = inDevice->currentData().toString();
+            if (inEnable->isChecked() && inDev.isEmpty()) {
+                inLoopWarning->setText(
+                    "No device chosen, so Stream In is off. Pick the cable your modem "
+                    "plays its transmit audio into.");
+                inLoopWarning->setVisible(true);
+                return;
+            }
+            inLoopWarning->setText(
+                "Stream In and Stream Out use the same cable. While keyed, Stream Out's "
+                "copy of your transmit audio would feed straight back into Stream In. "
+                "Use a separate cable (for example Line 1 out, Line 2 in).");
+            inLoopWarning->setVisible(inEnable->isChecked() && outOn
+                && !outDev.isEmpty() && inDev == outDev);
+        };
+        updateLoopWarning();
+
+        AudioEngine* audio = m_audio;
+        const auto applyStreamIn = [audio, inEnable, inDevice, inLevel, updateLoopWarning]() {
+            const bool enabled = inEnable->isChecked();
+            const QString device = inDevice->currentData().toString();
+            const float gainDb = static_cast<float>(inLevel->value());
+            updateLoopWarning();
+            if (!audio) {
+                auto& s = AppSettings::instance();
+                s.setValue("StreamInEnabled", enabled ? QString("True") : QString("False"));
+                s.setValue("StreamInDevice", device);
+                s.setValue("StreamInGainDb", QString::number(gainDb));
+                s.save();
+                return;
+            }
+            // Queued so the source is opened/closed on the audio worker (#502).
+            QMetaObject::invokeMethod(audio, [audio, enabled, device, gainDb]() {
+                audio->setStreamInput(enabled, device, gainDb);
+            }, Qt::QueuedConnection);
+        };
+        connect(inEnable, &QCheckBox::toggled, this,
+                [applyStreamIn](bool) { applyStreamIn(); });
+        connect(inDevice, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [applyStreamIn](int) { applyStreamIn(); });
+        connect(inLevel, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                [applyStreamIn](double) { applyStreamIn(); });
+        connect(inRefresh, &QPushButton::clicked, this,
+                [refreshInDevices]() { refreshInDevices(); });
+
+        pcLayout->addWidget(inGroup);
     }
 
     pcLayout->addWidget(asioGroup);

@@ -24,6 +24,7 @@
 #include "WsprBeacon.h"
 #include "QuindarLocalSink.h"
 #include "StreamOutputSink.h"
+#include "StreamInputSource.h"
 #include "CwSidetoneGenerator.h"
 #include "CwSidetoneQAudioSink.h"
 #include "CwSidetoneSinkBackend.h"
@@ -2057,6 +2058,7 @@ AudioEngine::AudioEngine(QObject* parent)
     loadClientFinalLimiterSettings();  // restore persisted final-limiter params
     loadClientQuindarSettings();       // restore persisted Quindar tone params
     loadStreamOutputSettings();        // Stream Out keys; sink starts lazily on the audio thread
+    loadStreamInputSettings();         // Stream In keys; source starts lazily on the audio thread
     loadClientRxChainOrder();    // restore persisted RX chain order (Phase 0+)
     loadAetherialTubePreampTxSettings(); // restore TX mic pre-amp toggles (#2813)
 
@@ -2888,6 +2890,17 @@ AudioEngine::AudioEngine(QObject* parent)
             if (m_streamOutApplyPending) {
                 applyPendingStreamOutput();
             }
+            // Stream In is not rate-coupled to RX, but its QAudioSource must
+            // also be created on this thread; the drain is the first place
+            // guaranteed to run here.
+            if (m_streamInApplyPending) {
+                m_streamInApplyPending = false;
+                if (m_streamInEnabled) {
+                    startStreamInput();
+                } else {
+                    stopStreamInput();
+                }
+            }
             // ...except while the operator's TX monitor is what the speaker
             // is playing: Stream Out already mirrors the keyed TX audio
             // through pushTx, and adding the demodulated monitor on top
@@ -3174,6 +3187,9 @@ QJsonArray AudioEngine::audioEndpointDiagnostics() const
         : QJsonValue();
     streamOut["include_tx"] = m_streamOutIncludeTx;
     streamOut["gain_db"] = static_cast<double>(m_streamOutGainDb);
+    streamOut["rate_setting_hz"] = m_streamOutTiming.rateHz;   // 0 = Auto
+    streamOut["buffer_ms"] = m_streamOutTiming.bufferMs;
+    streamOut["ring_ms"] = m_streamOutTiming.ringMs;
     if (streamOutRunning) {
         const StreamOutputMixer::Stats st = m_streamOut->mixer().stats();
         streamOut["rx_dropped_frames"] = static_cast<double>(st.rxDroppedFrames);
@@ -3188,6 +3204,43 @@ QJsonArray AudioEngine::audioEndpointDiagnostics() const
         ? m_streamOut->fallbackReason()
         : QString();
     endpoints.append(streamOut);
+
+    const bool streamInRunning = m_streamIn && m_streamIn->isRunning();
+    QJsonObject streamIn;
+    streamIn["name"] = QStringLiteral("Stream In");
+    streamIn["id"] = QStringLiteral("stream_in");
+    streamIn["direction"] = QStringLiteral("tx");
+    streamIn["kind"] = QStringLiteral("source");
+    streamIn["backend"] = QStringLiteral("QAudioSource");
+    streamIn["enabled"] = m_streamInEnabled;
+    streamIn["device"] = streamInRunning ? m_streamIn->deviceDescription() : m_streamInDevice;
+    streamIn["running"] = streamInRunning;
+    streamIn["operational"] = streamInRunning;
+    streamIn["device_open"] = streamInRunning;
+    streamIn["state"] = streamInRunning ? QStringLiteral("Active")
+                       : (m_streamInEnabled ? QStringLiteral("Failed")
+                                            : QStringLiteral("Stopped"));
+    streamIn["error"] = QStringLiteral("NoError");
+    streamIn["sample_rate_hz"] = streamInRunning ? QJsonValue(m_streamIn->actualRateHz()) : QJsonValue();
+    streamIn["channel_count"] = streamInRunning ? QJsonValue(m_streamIn->channelCount()) : QJsonValue();
+    streamIn["sample_format"] = streamInRunning ? m_streamIn->sampleFormatName() : QString();
+    streamIn["gain_db"] = static_cast<double>(m_streamInGainDb);
+    streamIn["rate_setting_hz"] = m_streamInTiming.rateHz;     // 0 = Auto
+    streamIn["buffer_ms"] = m_streamInTiming.bufferMs;
+    streamIn["ring_ms"] = m_streamInTiming.ringMs;
+    streamIn["tx_gate_digital_slice"] = m_streamInDigitalTx.load();
+    streamIn["tx_gate_host_tx_audio"] = m_hostModulation;
+    if (streamInRunning) {
+        streamIn["delivered_frames"] = static_cast<double>(m_streamIn->deliveredFrames());
+        streamIn["discarded_frames"] = static_cast<double>(m_streamIn->discardedFrames());
+        streamIn["idle_frames"] = static_cast<double>(m_streamIn->idleFrames());
+        streamIn["prefills"] = static_cast<double>(m_streamIn->prefills());
+        streamIn["ring_state"] = m_streamIn->ringStateName();
+    }
+    streamIn["note"] = m_streamIn && m_streamIn->fallbackOccurred()
+        ? m_streamIn->fallbackReason()
+        : QString();
+    endpoints.append(streamIn);
 
     const bool quindarRunning = m_quindarLocalSink && m_quindarLocalSink->isRunning();
     QJsonObject quindar;
@@ -4581,6 +4634,10 @@ void AudioEngine::setRxVolume(float v)
         m_portAudioAsio->setOutputGain(m_muted.load() ? 0.0f : m_rxVolume.load());
 }
 
+// Mute and master volume act on the speaker device only (sink volume / ASIO
+// output gain). They must never scale the mixed chunk itself: Stream Out taps
+// that chunk for OBS and soundcard modems, which have to keep hearing the
+// radio while the operator's speaker is muted or turned down.
 void AudioEngine::setMuted(bool muted)
 {
     const bool prev = m_muted.load();
@@ -7281,6 +7338,10 @@ void AudioEngine::loadStreamOutputSettings()
     m_streamOutDevice = s.value("StreamOutDevice", "").toString();
     m_streamOutIncludeTx = s.value("StreamOutIncludeTx", "True").toString() == "True";
     m_streamOutGainDb = s.value("StreamOutGainDb", "0").toFloat();
+    m_streamOutTiming = StreamTiming::forOutput(
+        s.value("StreamOutRateHz", "0").toInt(),
+        s.value("StreamOutBufferMs", "60").toInt(),
+        s.value("StreamOutRingMs", QString::number(StreamTiming::kOutDefaultRingMs)).toInt());
     // Nothing opens here: the constructor runs on the GUI thread and the
     // sink has to live on the audio worker. The first RX drain applies it.
     m_streamOutApplyPending = m_streamOutEnabled;
@@ -7325,6 +7386,21 @@ void AudioEngine::setStreamOutput(bool enabled, const QString& deviceDescription
     }
 }
 
+void AudioEngine::setStreamOutputTiming(int rateHz, int bufferMs, int ringMs)
+{
+    m_streamOutTiming = StreamTiming::forOutput(rateHz, bufferMs, ringMs);
+    auto& s = AppSettings::instance();
+    s.setValue("StreamOutRateHz", QString::number(m_streamOutTiming.rateHz));
+    s.setValue("StreamOutBufferMs", QString::number(m_streamOutTiming.bufferMs));
+    s.setValue("StreamOutRingMs", QString::number(m_streamOutTiming.ringMs));
+    s.save();
+    // Rate, buffer and FIFO are all fixed at open: reopen a running sink.
+    if (m_streamOut && m_streamOut->isRunning()) {
+        stopStreamOutput();
+        startStreamOutput();
+    }
+}
+
 bool AudioEngine::streamOutputRunning() const
 {
     return m_streamOut && m_streamOut->isRunning();
@@ -7365,6 +7441,7 @@ bool AudioEngine::startStreamOutput()
 
     m_streamOut->setIncludeTx(m_streamOutIncludeTx);
     m_streamOut->setGainDb(m_streamOutGainDb);
+    m_streamOut->setTiming(m_streamOutTiming);
     const int rxRate = std::max(1, m_rxOutputRate.load());
     if (!m_streamOut->start(target, rxRate, DEFAULT_SAMPLE_RATE)) {
         // Out of scope to retry on hotplug: stay stopped, the diagnostics
@@ -7382,6 +7459,150 @@ void AudioEngine::stopStreamOutput()
     if (m_streamOut) {
         m_streamOut->stop();
     }
+}
+
+// ─── Stream In (virtual cable -> TX audio) ───────────────────────────────────
+
+void AudioEngine::loadStreamInputSettings()
+{
+    auto& s = AppSettings::instance();
+    m_streamInEnabled = s.value("StreamInEnabled", "False").toString() == "True";
+    m_streamInDevice = s.value("StreamInDevice", "").toString();
+    m_streamInGainDb = std::clamp(s.value("StreamInGainDb", "0").toFloat(), -30.0f, 10.0f);
+    m_streamInTiming = StreamTiming::forInput(
+        s.value("StreamInRateHz", "0").toInt(),
+        s.value("StreamInBufferMs", "60").toInt(),
+        s.value("StreamInRingMs", QString::number(StreamTiming::kInDefaultRingMs)).toInt());
+    // Constructor runs on the GUI thread; the source must live on the audio
+    // worker, so the first RX drain opens it.
+    m_streamInApplyPending = m_streamInEnabled;
+}
+
+void AudioEngine::setStreamInput(bool enabled, const QString& deviceDescription,
+                                 float gainDb)
+{
+    gainDb = std::clamp(std::isfinite(gainDb) ? gainDb : 0.0f, -30.0f, 10.0f);
+    auto& s = AppSettings::instance();
+    s.setValue("StreamInEnabled", enabled ? QString("True") : QString("False"));
+    s.setValue("StreamInDevice", deviceDescription);
+    s.setValue("StreamInGainDb", QString::number(gainDb));
+    s.save();
+
+    const bool retarget = m_streamIn && m_streamIn->isRunning()
+        && (!enabled || deviceDescription != m_streamInDevice);
+    m_streamInEnabled = enabled;
+    m_streamInDevice = deviceDescription;
+    m_streamInGainDb = gainDb;
+
+    if (retarget) {
+        stopStreamInput();
+    }
+    if (m_streamIn && m_streamIn->isRunning()) {
+        m_streamIn->setGainDb(gainDb);
+        return;
+    }
+    m_streamInApplyPending = false;
+    if (enabled) {
+        // This slot is queued onto the audio worker, so open right here.
+        startStreamInput();
+    }
+}
+
+void AudioEngine::setStreamInDigitalTx(bool txSliceIsDigital)
+{
+    const bool previous = m_streamInDigitalTx.exchange(txSliceIsDigital);
+    if (previous != txSliceIsDigital && m_streamInEnabled) {
+        qCInfo(lcAudio) << "AudioEngine: Stream In TX gate"
+                        << (txSliceIsDigital ? "open (TX slice digital)"
+                                             : "closed (TX slice not digital)");
+    }
+}
+
+void AudioEngine::setStreamInputTiming(int rateHz, int bufferMs, int ringMs)
+{
+    m_streamInTiming = StreamTiming::forInput(rateHz, bufferMs, ringMs);
+    auto& s = AppSettings::instance();
+    s.setValue("StreamInRateHz", QString::number(m_streamInTiming.rateHz));
+    s.setValue("StreamInBufferMs", QString::number(m_streamInTiming.bufferMs));
+    s.setValue("StreamInRingMs", QString::number(m_streamInTiming.ringMs));
+    s.save();
+    if (m_streamIn && m_streamIn->isRunning()) {
+        stopStreamInput();
+        startStreamInput();
+    }
+}
+
+bool AudioEngine::streamInputRunning() const
+{
+    return m_streamIn && m_streamIn->isRunning();
+}
+
+bool AudioEngine::startStreamInput()
+{
+    if (m_streamIn && m_streamIn->isRunning()) {
+        return true;
+    }
+    if (!m_streamIn) {
+        m_streamIn = std::make_unique<StreamInputSource>(DEFAULT_SAMPLE_RATE);
+        m_streamIn->setBlockCallback([this](const QByteArray& pcm) {
+            onStreamInputBlock(pcm);
+        });
+    }
+
+    // Resolve by description, as Stream Out does: it survives Qt device-id
+    // changes across reboots for virtual cables.
+    QAudioDevice target;
+    for (const QAudioDevice& dev : QMediaDevices::audioInputs()) {
+        if (dev.description() == m_streamInDevice) {
+            target = dev;
+            break;
+        }
+    }
+    if (target.isNull()) {
+        // Unlike Stream Out, do NOT fall back to the system default input:
+        // that is usually the operator's real microphone, and silently
+        // turning it into digital-mode TX audio is the wrong failure.
+        qCWarning(lcAudio) << "AudioEngine: Stream In device" << m_streamInDevice
+                           << "not found; Stream In stays stopped";
+        return false;
+    }
+
+    m_streamIn->setGainDb(m_streamInGainDb);
+    m_streamIn->setTiming(m_streamInTiming);
+    m_streamIn->setDelivering(true);
+    if (!m_streamIn->start(target)) {
+        qCWarning(lcAudio) << "AudioEngine: Stream In failed to open" << target.description();
+        return false;
+    }
+    return true;
+}
+
+void AudioEngine::stopStreamInput()
+{
+    if (m_streamIn) {
+        m_streamIn->stop();
+    }
+}
+
+void AudioEngine::onStreamInputBlock(const QByteArray& float32Stereo)
+{
+    // The transmit gate. Audio is used only when the TX slice is in a digital
+    // mode AND this computer supplies the backend's transmit audio; otherwise
+    // it is dropped here (the device stays drained by the source). Nothing on
+    // this path keys the radio — a backend's submitTxAudio() drops audio
+    // unless the operator's CAT/TCI/PTT already keyed it (Principle VI).
+    if (!m_hostModulation || !m_streamInDigitalTx.load(std::memory_order_relaxed)) {
+        return;
+    }
+    // The engine's own modem (AX.25 / RADE) owns TX audio right now.
+    if (m_internalModemTxTimer.isValid()
+        && m_internalModemTxTimer.elapsed() < kInternalModemTxWindowMs) {
+        return;
+    }
+    // Same entry point as TCI TX audio: marks the external source fresh so the
+    // mic steps aside, skips the voice DSP chain, and on a host-modulated
+    // backend reaches RadioModel::submitTxAudio() via txFinalMonitorPcmReady.
+    feedDaxTxAudio(float32Stereo);
 }
 
 static QString wisdomDir()
@@ -9955,6 +10176,7 @@ void AudioEngine::setRadeMode(bool on)
 
 void AudioEngine::sendModemTxAudio(const QByteArray& float32pcm)
 {
+    m_internalModemTxTimer.start();   // Stream In stands aside (see header)
     // A host-modulating backend (HL2) runs the modulator on THIS host and has
     // no Flex TX stream id — the AFSK belongs in the final-monitor tap, not in
     // VITA-49 packets aimed at a Flex. Gating on m_txStreamId here silently

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "StreamOutputMixer.h"
+#include "StreamTiming.h"
 
 #include <QAudioFormat>
 #include <QByteArray>
@@ -44,6 +45,9 @@ public:
     // fallbackOccurred()). Returns false and stays stopped if no rung opens.
     bool start(const QAudioDevice& device, int rxSourceRateHz, int txSourceRateHz = 24000);
     void stop();
+    // Applied at the next start(); stop()/start() to change a running sink.
+    void setTiming(const StreamTiming& t) { m_timing = t; }
+    const StreamTiming& timing() const { return m_timing; }
 
     bool    isRunning() const { return m_sink != nullptr; }
     int     actualRateHz() const { return m_actualRate; }
@@ -79,6 +83,7 @@ private:
     bool                 m_fallbackOccurred{false};
     QString              m_fallbackReason;
     bool                 m_includeTx{true};
+    StreamTiming         m_timing{0, 60, StreamTiming::kOutDefaultRingMs};
     QAudioFormat::SampleFormat m_sampleFormat{QAudioFormat::Float};
     // Sized once at start() to the sink buffer so the pump never allocates.
     std::vector<float>   m_pullScratch;

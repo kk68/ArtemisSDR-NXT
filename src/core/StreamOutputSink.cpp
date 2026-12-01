@@ -17,10 +17,9 @@ namespace AetherSDR {
 
 namespace {
 
-// 60 ms of device buffer: comfortably above the ~40 ms floor under which
-// Pulse/PipeWire push mode flaps Idle/Active, and small enough that the
-// stream stays within a video frame or two of the speaker path.
-constexpr int kSinkBufferUs = 60'000;
+// Device buffer comes from StreamTiming (default 60 ms: comfortably above
+// the ~40 ms floor under which Pulse/PipeWire push mode flaps Idle/Active,
+// and small enough to stay within a video frame or two of the speaker path).
 constexpr int kPumpIntervalMs = 5;
 constexpr int kPreferredRate = 48000;
 constexpr int kChannels = 2;
@@ -71,7 +70,9 @@ bool StreamOutputSink::start(const QAudioDevice& device, int rxSourceRateHz, int
     QAudioFormat::SampleFormat chosenFmt = QAudioFormat::Unknown;
     const QList<QAudioFormat> ladder = AudioDeviceNegotiator::formatLadder(
         dev, AudioFormatNegotiator::Direction::Output,
-        AudioFormatNegotiator::ResamplerPolicy::PreservePan);
+        AudioFormatNegotiator::ResamplerPolicy::PreservePan,
+        AudioFormatNegotiator::hostTargetOs(), AudioFormatNegotiator::kInternalRate,
+        false, m_timing.rateHz);
     for (const QAudioFormat& cand : ladder) {
         QAudioFormat c = cand;
         c.setChannelCount(kChannels);
@@ -79,7 +80,7 @@ bool StreamOutputSink::start(const QAudioDevice& device, int rxSourceRateHz, int
             continue;
         }
         auto* sink = new QAudioSink(dev, c, this);
-        sink->setBufferSize(c.bytesForDuration(kSinkBufferUs));
+        sink->setBufferSize(c.bytesForDuration(m_timing.bufferMs * 1000));
         QIODevice* io = sink->start();
         if (!io) {
             delete sink;
@@ -98,7 +99,12 @@ bool StreamOutputSink::start(const QAudioDevice& device, int rxSourceRateHz, int
     }
     m_actualRate = chosenRate;
     m_sampleFormat = chosenFmt;
-    if (chosenRate != kPreferredRate || chosenFmt != QAudioFormat::Float) {
+    if (m_timing.rateHz != 0 && chosenRate != m_timing.rateHz) {
+        m_fallbackOccurred = true;
+        m_fallbackReason = QStringLiteral("device refused %1Hz").arg(m_timing.rateHz);
+    }
+    const int expectedRate = m_timing.rateHz != 0 ? m_timing.rateHz : kPreferredRate;
+    if (chosenRate != expectedRate || chosenFmt != QAudioFormat::Float) {
         m_fallbackOccurred = true;
         const QString detail = QStringLiteral("negotiated %1Hz %2")
             .arg(chosenRate).arg(sampleFormatName());
@@ -115,7 +121,7 @@ bool StreamOutputSink::start(const QAudioDevice& device, int rxSourceRateHz, int
     m_writeScratch.resize(bufferFrames * kChannels * static_cast<int>(sizeof(float)));
     m_sinkShortWriteFrames = 0;
 
-    m_mixer.prepare(chosenRate, rxSourceRateHz, txSourceRateHz);
+    m_mixer.prepare(chosenRate, rxSourceRateHz, txSourceRateHz, m_timing.ringMs);
 
     if (!m_timer) {
         m_timer = new QTimer(this);
@@ -129,6 +135,7 @@ bool StreamOutputSink::start(const QAudioDevice& device, int rxSourceRateHz, int
                     << "rate=" << chosenRate << "Hz"
                     << "format=" << sampleFormatName()
                     << "buffer=" << m_sink->bufferSize() << "bytes (push, 5ms timer)"
+                    << "ring=" << m_timing.ringMs << "ms"
                     << "rxSource=" << rxSourceRateHz << "txSource=" << txSourceRateHz;
     return true;
 }

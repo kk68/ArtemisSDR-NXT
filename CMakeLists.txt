@@ -753,6 +753,7 @@ set(CORE_SOURCES
     src/core/CwSidetoneQAudioSink.cpp
     src/core/StreamOutputMixer.cpp
     src/core/StreamOutputSink.cpp
+    src/core/StreamInputSource.cpp
     src/core/CwxLocalKeyer.cpp
     src/core/IambicKeyer.cpp
     src/core/SpectralNR.cpp

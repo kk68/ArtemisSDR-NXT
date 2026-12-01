@@ -1805,6 +1805,7 @@ void MainWindow::onSliceAdded(SliceModel* s)
     // because doing so parks DAX2's TX Stream in Busy. (#2315)
     auto updateDaxTxMode = [this]() {
         bool isDigital = false;
+        bool streamInDigital = false;
         int txSliceId = -1;
         for (auto* sl : m_radioModel.slices()) {
             if (sl->isTxSlice()) {
@@ -1812,9 +1813,19 @@ void MainWindow::onSliceAdded(SliceModel* s)
                 const QString& m = sl->mode();
                 isDigital = (m == "DIGU" || m == "DIGL" || m == "RTTY"
                           || m == "DFM"  || m == "NFM"  || m == "NT");
+                // Stream In (virtual cable -> TX) uses the narrower set: only
+                // modes that are digital by definition. NFM is voice on most
+                // radios — taking the mic away there would silence the
+                // operator.
+                streamInDigital = (m == "DIGU" || m == "DIGL" || m == "DFM");
                 break;
             }
         }
+        // Every platform and backend: AudioEngine itself only acts on this
+        // for backends that take TX audio from this computer (not Flex).
+        QMetaObject::invokeMethod(m_audio, [audio = m_audio, streamInDigital]() {
+            audio->setStreamInDigitalTx(streamInDigital);
+        }, Qt::QueuedConnection);
         // Digital modes need dax=1 for TX audio routing through DAX, but only
         // on platforms where AetherSDR actually owns the dax_tx feed — hosted
         // DAX (macOS / PipeWire).  Linux non-PipeWire builds have no DAX feed
