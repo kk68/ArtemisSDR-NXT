@@ -3236,6 +3236,7 @@ QJsonArray AudioEngine::audioEndpointDiagnostics() const
         streamIn["idle_frames"] = static_cast<double>(m_streamIn->idleFrames());
         streamIn["prefills"] = static_cast<double>(m_streamIn->prefills());
         streamIn["ring_state"] = m_streamIn->ringStateName();
+        streamIn["last_block_peak_dbfs"] = m_streamIn->lastBlockPeakDbfs();
     }
     streamIn["note"] = m_streamIn && m_streamIn->fallbackOccurred()
         ? m_streamIn->fallbackReason()

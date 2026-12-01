@@ -20,9 +20,11 @@ namespace AetherSDR {
 namespace {
 
 constexpr int kPumpIntervalMs = 5;
-// Below -100 dBFS counts as the modem's idle silence (VAC / VB-Cable deliver
-// exact zeros when nothing plays).
-constexpr float kSilencePeak = 1.0e-5f;
+// Below -60 dBFS counts as the modem's idle silence. Modem signals sit around
+// -20..-6 dBFS; a cable or modem can leave a faint noise/dither floor between
+// transmissions (seen on-air: VARA HF via VAC never fell below -100 dBFS, so
+// the ring stayed "flowing" for a whole session and prefilled only once).
+constexpr float kSilencePeak = 1.0e-3f;
 constexpr int kIdleAfterSilenceMs = 250;
 // Clamp each conversion pass; a stalled event loop could otherwise hand us
 // a whole buffer at once and the scratch would grow on the audio thread.
@@ -232,6 +234,7 @@ void StreamInputSource::routeBlock(const float* in, int frames)
     for (int i = 0; i < frames * 2; ++i) {
         peak = std::max(peak, std::abs(in[i]));
     }
+    m_lastPeak = peak;
     const bool silent = peak < kSilencePeak;
     m_silentFrames = silent ? m_silentFrames + frames : 0;
 
@@ -272,6 +275,11 @@ void StreamInputSource::routeBlock(const float* in, int frames)
     std::memcpy(m_ringOut.data(), in, static_cast<size_t>(frames) * 2 * sizeof(float));
     m_callback(m_ringOut);
     m_deliveredFrames += static_cast<std::uint64_t>(frames);
+}
+
+double StreamInputSource::lastBlockPeakDbfs() const
+{
+    return m_lastPeak > 1.0e-10f ? 20.0 * std::log10(static_cast<double>(m_lastPeak)) : -200.0;
 }
 
 QString StreamInputSource::ringStateName() const

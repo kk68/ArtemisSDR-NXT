@@ -43,7 +43,7 @@ class Resampler;
 // silence between transmissions. When non-silent audio starts, the first
 // ringMs of it is held and then released in one block, so the backend's TX
 // queue starts each transmission with that much cushion; after that blocks
-// pass straight through. 250 ms of continuous silence returns to idle, and
+// pass straight through. 250 ms below -60 dBFS returns to idle, and
 // idle silence is not delivered at all (so the microphone is only displaced
 // while the modem is actually sending).
 //
@@ -86,6 +86,8 @@ public:
     std::uint64_t idleFrames() const { return m_idleFrames; }
     std::uint64_t prefills() const { return m_prefills; }
     QString       ringStateName() const;
+    // Peak of the most recent captured block, dBFS (-200 for digital silence).
+    double        lastBlockPeakDbfs() const;
 
 private:
     enum class RingState { Idle, Priming, Flowing };
@@ -119,6 +121,7 @@ private:
     QByteArray              m_ringOut;
     int                     m_ringTargetFrames{0};
     int                     m_silentFrames{0};
+    float                   m_lastPeak{0.0f};
 };
 
 } // namespace AetherSDR

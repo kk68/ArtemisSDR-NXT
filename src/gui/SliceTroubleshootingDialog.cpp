@@ -279,6 +279,32 @@ QString formatAudioEndpointBullet(const QJsonObject& endpoint)
             .arg(QString::number(endpoint["underrun_count"].toDouble(), 'f', 0));
     }
 
+    // Stream Out / Stream In (virtual cable) timing and health.
+    if (endpoint.contains("ring_ms")) {
+        const int rateSetting = endpoint["rate_setting_hz"].toInt();
+        line += QString(", rate setting `%1`, device buffer `%2 ms`, ring `%3 ms`")
+            .arg(rateSetting == 0 ? QStringLiteral("Auto") : QString::number(rateSetting))
+            .arg(endpoint["buffer_ms"].toInt())
+            .arg(endpoint["ring_ms"].toInt());
+    }
+    if (endpoint.contains("ring_state")) {
+        line += QString(", ring state `%1`, prefills `%2`, delivered `%3` frames, idle `%4` frames, "
+                        "TX gate digital slice `%5` / host TX audio `%6`, last block peak `%7 dBFS`")
+            .arg(endpoint["ring_state"].toString())
+            .arg(QString::number(endpoint["prefills"].toDouble(), 'f', 0))
+            .arg(QString::number(endpoint["delivered_frames"].toDouble(), 'f', 0))
+            .arg(QString::number(endpoint["idle_frames"].toDouble(), 'f', 0))
+            .arg(yesNo(endpoint["tx_gate_digital_slice"].toBool()))
+            .arg(yesNo(endpoint["tx_gate_host_tx_audio"].toBool()))
+            .arg(QString::number(endpoint["last_block_peak_dbfs"].toDouble(), 'f', 1));
+    }
+    if (endpoint.contains("drop_events")) {
+        line += QString(", queued `%1` frames, drop events `%2`, underrun `%3` frames")
+            .arg(endpoint["queued_frames"].toInt())
+            .arg(QString::number(endpoint["drop_events"].toDouble(), 'f', 0))
+            .arg(QString::number(endpoint["underrun_frames"].toDouble(), 'f', 0));
+    }
+
     const QString note = endpoint["note"].toString().trimmed();
     if (!note.isEmpty())
         line += QString(" — %1").arg(note);
