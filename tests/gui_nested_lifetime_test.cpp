@@ -12,6 +12,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QDialog>
+#include <QGridLayout>
 #include <QMenu>
 #include <QMetaObject>
 #include <QPointer>
@@ -142,6 +143,58 @@ private slots:
         vfo.setHasHostNoiseReduction(false);
         vfo.setHasRadioSideDsp(true);
         QVERIFY(!nr->isHidden()); // Firmware NR retains its control.
+    }
+
+    void hostNnrRowInVfoDspTab()
+    {
+        SliceModel slice(0);
+        slice.setMode("LSB");
+        VfoWidget vfo;
+        vfo.setSlice(&slice);
+        vfo.setHasRadioSideDsp(false);
+        auto* nnr = vfo.findChild<QPushButton*>("dspNNRBtn");
+        auto* level = vfo.findChild<QSlider*>("dspNnrLevel");
+        auto* adsp = vfo.findChild<QPushButton*>("aetherDspBtn");
+        QVERIFY(nnr && level && adsp);
+        QWidget* row = nnr->parentWidget();
+        QVERIFY(row->isHidden()); // No host NNR on this radio.
+
+        vfo.setHasHostNoiseReduction(true);
+        QVERIFY(!row->isHidden());
+        QVERIFY(!nnr->isChecked());
+        QVERIFY(!level->isEnabled()); // Level only while engaged.
+
+        // The row sits on its own grid row directly above the ADSP launcher.
+        QGridLayout* grid = nullptr;
+        for (auto* g : vfo.findChildren<QGridLayout*>()) {
+            if (g->indexOf(adsp) >= 0 && g->indexOf(row) >= 0) { grid = g; break; }
+        }
+        QVERIFY(grid);
+        int rowR = 0, rowC = 0, rowRs = 0, rowCs = 0, adspR = 0, adspC = 0, rs = 0, cs = 0;
+        grid->getItemPosition(grid->indexOf(row), &rowR, &rowC, &rowRs, &rowCs);
+        grid->getItemPosition(grid->indexOf(adsp), &adspR, &adspC, &rs, &cs);
+        QCOMPARE(rowC, 0);
+        QCOMPARE(rowCs, 4);
+        QCOMPARE(adspR, rowR + 1);
+
+        nnr->click();
+        QVERIFY(slice.nrOn());
+        QVERIFY(level->isEnabled());
+        level->setValue(73);
+        QCOMPARE(slice.nrLevel(), 73);
+
+        // Changes made elsewhere (ADSP, MIDI, profile) follow into the row.
+        slice.setNrLevel(20);
+        QCOMPARE(level->value(), 20);
+        slice.setNr(false);
+        QVERIFY(!nnr->isChecked());
+        QVERIFY(!level->isEnabled());
+
+        slice.setMode("FM");
+        QVERIFY(row->isHidden());
+        QCOMPARE(grid->indexOf(row), -1);
+        slice.setMode("USB");
+        QVERIFY(!row->isHidden());
     }
 
     void txAntennaMenuReturnsAfterAppletDeletion()

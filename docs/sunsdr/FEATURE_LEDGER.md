@@ -583,6 +583,17 @@ Verification: `gui_nested_lifetime_test`, `sunsdr_backend_test`,
 NNR control state, VFO visibility, NB restore/clamping, and live backend setters
 against a loopback fake radio. Physical-radio listening checks remain pending.
 
+## NNR in the VFO DSP tab (v1.0.1+)
+
+The VFO DSP tab gains a full-width NNR row (toggle, level slider, value) on its
+own grid row between the receive-DSP toggles and the ADSP / ArtemisVoice
+launchers. It drives the same per-slice `nr` / `nrLevel` state as ADSP → NNR,
+follows changes made elsewhere, shows only when the radio claims
+`hasHostNoiseReduction` and the mode is not FM, and enables the level only
+while NNR is on. An engaged NNR lights the DSP tab. GUI only: no backend,
+persistence or wire change. Owner: `VfoWidget.*`. Test:
+`gui_nested_lifetime_test` (`hostNnrRowInVfoDspTab`). Live check pending.
+
 ## Consistent RX spectrum units (26.9.3.6)
 
 RX spectrum and waterfall now use shared `HostSpectrumCalibration` to convert

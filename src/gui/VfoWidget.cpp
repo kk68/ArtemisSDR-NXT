@@ -2158,6 +2158,57 @@ void VfoWidget::buildTabContent()
             dspVb->addWidget(m_apfContainer);
         }
 
+        // Host WDSP NNR row — its own toggle and level, so the neural noise
+        // reducer is reachable from the VFO without opening ADSP. Visibility
+        // is owned by applyRadioSideDspVisibility(); state by syncNnrRow().
+        {
+            // Parented to the tab: relayoutDspGrid() owns its grid slot
+            // (full-width, between the toggles and the ADSP launcher row),
+            // and a parentless widget would pop up as a top-level on show().
+            m_nnrRow = new QWidget(dspTab);
+            auto* nnrHb = new QHBoxLayout(m_nnrRow);
+            nnrHb->setContentsMargins(0, 2, 0, 0);
+            nnrHb->setSpacing(3);
+
+            m_nnrBtn = new QPushButton("NNR");
+            m_nnrBtn->setObjectName(QStringLiteral("dspNNRBtn"));
+            m_nnrBtn->setCheckable(true);
+            m_nnrBtn->setFixedHeight(26);
+            m_nnrBtn->setFixedWidth(48);
+            m_nnrBtn->setStyleSheet(kDspToggle);
+            m_nnrBtn->setAccessibleName("Neural noise reduction");
+            m_nnrBtn->setToolTip("Neural noise reduction (WDSP NNR) — a trained network "
+                                 "attenuates background noise in this host's receive chain.");
+            nnrHb->addWidget(m_nnrBtn);
+
+            m_nnrSlider = new GuardedSlider(Qt::Horizontal);
+            m_nnrSlider->setObjectName(QStringLiteral("dspNnrLevel"));
+            m_nnrSlider->setAccessibleName("NNR level");
+            m_nnrSlider->setRange(0, 100);
+            m_nnrSlider->setValue(50);
+            applyPrimarySliderStyle(m_nnrSlider);
+            m_nnrSlider->setToolTip("NNR level — higher levels allow stronger noise "
+                                    "reduction. Enabled when NNR is on.");
+            nnrHb->addWidget(m_nnrSlider, 1);
+
+            m_nnrValueLbl = new QLabel("50");
+            m_nnrValueLbl->setStyleSheet(kLabelStyle);
+            m_nnrValueLbl->setFixedWidth(20);
+            m_nnrValueLbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            nnrHb->addWidget(m_nnrValueLbl);
+
+            connect(m_nnrBtn, &QPushButton::toggled, this, [this](bool on) {
+                if (!m_updatingFromModel && m_slice) m_slice->setNr(on);
+                syncNnrRow();
+            });
+            connect(m_nnrSlider, &QSlider::valueChanged, this, [this](int v) {
+                m_nnrValueLbl->setText(QString::number(v));
+                if (!m_updatingFromModel && m_slice) m_slice->setNrLevel(v);
+            });
+
+            m_nnrRow->hide();
+        }
+
         // RTTY Mark/Shift controls (hidden unless RTTY mode)
         {
             static const QString kStepLabelStyle =
@@ -2948,7 +2999,8 @@ void VfoWidget::updateDspTabAccent()
             || activeWhenAvailable(m_anflBtn, m_slice->anflOn())
             || activeWhenAvailable(m_anftBtn, m_slice->anftOn())
             || activeWhenAvailable(m_mnBtn, m_slice->mnOn())
-            || activeWhenAvailable(m_apfBtn, m_slice->apfOn()));
+            || activeWhenAvailable(m_apfBtn, m_slice->apfOn())
+            || (m_nnrRow && !m_nnrRow->isHidden() && m_slice->nrOn()));
     const bool dspActive = radioDspActive || m_aetherDspActive;
     QPushButton* dspTabButton = m_tabBtns[1];
 
@@ -3370,6 +3422,35 @@ void VfoWidget::applyRadioSideDspVisibility()
     m_anflBtn->setVisible(m_anflModeOk && m_hasRadioSideDsp && m_hasLmsNoiseFilters);
     m_anftBtn->setVisible(m_anftModeOk && m_hasRadioSideDsp && m_hasLmsNoiseFilters);
     m_mnBtn->setVisible(m_mnModeOk && m_hasRadioSideDsp && m_hasManualNotch);
+    syncNnrRow();
+}
+
+// Host NNR row: visible on a host-NNR radio outside FM (the same modes the
+// ADSP control allows), checked/level from the slice, level gated on engage.
+void VfoWidget::syncNnrRow()
+{
+    if (!m_nnrRow)
+        return;
+    const bool show = m_slice && m_hasHostNoiseReduction && m_nrModeOk;
+    const bool visibilityChanged = m_nnrRow->isHidden() == show;
+    m_nnrRow->setVisible(show);
+    if (m_slice) {
+        const bool wasUpdating = m_updatingFromModel;
+        m_updatingFromModel = true;
+        {
+            QSignalBlocker b1(m_nnrBtn), b2(m_nnrSlider);
+            m_nnrBtn->setChecked(m_slice->nrOn());
+            m_nnrSlider->setValue(m_slice->nrLevel());
+        }
+        m_nnrValueLbl->setText(QString::number(m_nnrSlider->value()));
+        m_nnrSlider->setEnabled(m_slice->nrOn());
+        m_updatingFromModel = wasUpdating;
+    }
+    if (visibilityChanged) {
+        relayoutDspGrid();
+        if (m_activeTab == 1 && m_tabStack && m_tabStack->isVisible())
+            QTimer::singleShot(0, this, [this] { relayoutToCurrentContent(); });
+    }
 }
 
 void VfoWidget::setHasLmsNoiseFilters(bool has)
@@ -4600,6 +4681,9 @@ void VfoWidget::setSlice(SliceModel* slice)
     wireLevelEcho(&SliceModel::nrfLevelChanged,  LvlNrf);
     wireLevelEcho(&SliceModel::anflLevelChanged, LvlAnfl);
     wireLevelEcho(&SliceModel::mnLevelChanged,   LvlMn);
+    // Host NNR row follows the slice's NR state and level (ADSP, MIDI, profile).
+    connect(m_slice, &SliceModel::nrChanged, this, [this](bool) { syncNnrRow(); });
+    connect(m_slice, &SliceModel::nrLevelChanged, this, [this](int) { syncNnrRow(); });
     // Mode list (dynamic from radio)
     connect(m_slice, &SliceModel::modeListChanged, this, [this](const QStringList& modes) {
         if (modes.isEmpty()) return;          // keep static fallback list (#891)
@@ -5408,6 +5492,8 @@ void VfoWidget::relayoutDspGrid()
         m_dspGrid->removeWidget(m_aetherDspBtn);
     if (m_aetherVoiceBtn)
         m_dspGrid->removeWidget(m_aetherVoiceBtn);
+    if (m_nnrRow)
+        m_dspGrid->removeWidget(m_nnrRow);
 
     // Re-add only non-hidden buttons in 4-column rows
     int col = 0, row = 0;
@@ -5416,6 +5502,13 @@ void VfoWidget::relayoutDspGrid()
             m_dspGrid->addWidget(btn, row, col);
             if (++col >= 4) { col = 0; ++row; }
         }
+    }
+    // Host NNR row: full width on its own row, after the toggles and before
+    // the client-side launchers.
+    if (m_nnrRow && !m_nnrRow->isHidden()) {
+        if (col > 0) { col = 0; ++row; }
+        m_dspGrid->addWidget(m_nnrRow, row, 0, 1, 4);
+        ++row;
     }
     // Client-side launchers: ADSP (1 col) + AetherVoice (2 cols spanning
     // the rightmost 2 columns) live on the same row.  If ADSP would land

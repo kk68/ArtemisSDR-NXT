@@ -706,6 +706,14 @@ private:
     QWidget* m_apfContainer{nullptr};
     QSlider* m_apfSlider{nullptr};
     QLabel*  m_apfValueLbl{nullptr};
+    // Host WDSP NNR row (toggle + its own level slider). Shown only on a
+    // radio that claims hasHostNoiseReduction, outside FM; drives the same
+    // SliceModel nr/nrLevel the ADSP NNR control does.
+    QWidget*     m_nnrRow{nullptr};
+    QPushButton* m_nnrBtn{nullptr};
+    QSlider*     m_nnrSlider{nullptr};
+    QLabel*      m_nnrValueLbl{nullptr};
+    void syncNnrRow();
     // DSP grid re-layout
     QGridLayout* m_dspGrid{nullptr};
     void relayoutDspGrid();
