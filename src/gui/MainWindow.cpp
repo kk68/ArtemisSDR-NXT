@@ -3767,6 +3767,24 @@ void MainWindow::changeEvent(QEvent* event)
 void MainWindow::closeEvent(QCloseEvent* event)
 {
     ShutdownTrace closeEventTrace("main_window.close_event");
+#ifdef HAVE_RADE
+    // RADE first, BEFORE anything captures slice state: its slice mute and its
+    // DIGx + 1.5 kHz filter are temporary overrides, not the operator's
+    // settings. Put the pre-RADE mode/filter back, then deactivate (which
+    // restores the mute) while the radio connection is still alive.
+    if (m_radeSliceId >= 0) {
+        if (auto* rs = m_radioModel.slice(m_radeSliceId)) {
+            if (!m_radePrevSliceMode.isEmpty()) {
+                rs->setMode(m_radePrevSliceMode);
+                rs->setFilterWidth(m_radePrevFilterLow, m_radePrevFilterHigh);
+            }
+        }
+        // Restoring a non-DIG mode already deactivated RADE through
+        // onRadeSliceModeChanged(); only finish the job if it is still on.
+        if (m_radeSliceId >= 0)
+            deactivateRADE();
+    }
+#endif
     // Client-memory backends do not own a hardware band stack. Capture every
     // pan before teardown while its slice, widget and radio scope still exist.
     persistAllClientBandStates();

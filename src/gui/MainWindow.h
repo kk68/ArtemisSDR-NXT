@@ -1742,6 +1742,12 @@ private:
     QThread*    m_radeThread{nullptr};
     int  m_radeSliceId{-1};
     bool m_radePrevMute{false};
+    // The RADE slice's mode and filter from before activation, so shutdown can
+    // put them back before band state is saved (otherwise the band remembers
+    // RADE's DIGx + 1.5 kHz filter as the operator's own settings).
+    QString m_radePrevSliceMode;
+    int     m_radePrevFilterLow{0};
+    int     m_radePrevFilterHigh{0};
     int m_radeDaxChannel{0};  // DAX channel RADE holds via PanadapterStream (#3305)
     QMetaObject::Connection m_radeDaxReconcileConn;  // RADE slice dax= change → move the Rade hold
     QMetaObject::Connection m_freedvMoxConn;

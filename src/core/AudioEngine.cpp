@@ -5456,6 +5456,22 @@ void AudioEngine::processRxAudioData(const QByteArray& pcm, bool emitTncTap,
         emitTncRxTapFromFloat32Stereo(pcm, DEFAULT_SAMPLE_RATE);
     }
 
+    // RADE on a seam backend: the muted RADE slice still arrives here as
+    // full-rate silence. Drop it so the decoded-speech buffer is the only
+    // live output stream (see setRadeRxExclusive()).
+    if (targetBuffer == RxAudioBuffer::Main
+        && m_radeRxExclusive.load(std::memory_order_acquire)) {
+        const auto* f = reinterpret_cast<const float*>(pcm.constData());
+        const qsizetype n = pcm.size() / static_cast<qsizetype>(sizeof(float));
+        bool silent = true;
+        for (qsizetype i = 0; i < n && silent; ++i) {
+            silent = std::fabs(f[i]) < 1.0e-7f;
+        }
+        if (silent) {
+            return;
+        }
+    }
+
     constexpr qsizetype kFrameBytes = 2 * static_cast<qsizetype>(sizeof(float));
     const qsizetype alignedBytes = (pcm.size() / kFrameBytes) * kFrameBytes;
     if (alignedBytes <= 0) {
@@ -10164,6 +10180,8 @@ void AudioEngine::setRadeMode(bool on)
         }
     }
     m_radeMode.store(on, std::memory_order_release);
+    qCWarning(lcAudio) << "RADE TX mode" << (on ? "ON: mic -> RADE encoder" : "OFF: mic -> voice chain")
+                       << "| hostModulation" << m_hostModulation;
     // RADE TX: onTxAudioReady() emits txRawPcmReady (float32) then returns
     // early — the Opus voice TX path never runs. RADEEngine receives the
     // raw PCM, encodes it to a modem waveform, and emits it via
@@ -10177,6 +10195,13 @@ void AudioEngine::setRadeMode(bool on)
     // RADE bypasses feedDaxTxAudio entirely.
     if (!on) {
         m_radeRxBuffer.clear();
+        // Leaving RADE: discard any unsent paced RADE TX (audio thread owns it).
+        QMetaObject::invokeMethod(this, [this]() {
+            m_radeTxFifo.clear();
+            m_radeTxPrimed = false;
+            if (m_radeTxPaceTimer)
+                m_radeTxPaceTimer->stop();
+        }, Qt::QueuedConnection);
     }
     clearTxAccumulators();
 }
@@ -10200,6 +10225,10 @@ void AudioEngine::sendModemTxAudio(const QByteArray& float32pcm)
     // interlock status a host-modulating radio never sends, so testing it would
     // discard everything.
     if (m_hostModulation) {
+        if (m_radeMode.load(std::memory_order_acquire)) {
+            queueRadeSeamTx(float32pcm);
+            return;
+        }
         feedDaxTxAudioInternal(float32pcm, /*markExternalSource=*/false,
                                /*forceRadioDaxRoute=*/true);
         return;
@@ -10253,6 +10282,77 @@ void AudioEngine::clearTxAccumulators()
     m_txFloatAccumulator.clear();
     m_daxPreTxBuffer.clear();
     m_opusTxPacer.clear();
+    // NOT the RADE seam pacer: setTransmitting(false) lands here at unkey,
+    // and RADE deliberately queues its EOO frame (callsign) and silence tail
+    // just before that call. Wiping the pacer FIFO here dropped the EOO and
+    // the last ~200 ms of every over. The pacer drains on its own; leaving
+    // RADE (setRadeMode(false)) clears it.
+}
+
+void AudioEngine::queueRadeSeamTx(const QByteArray& float32Stereo)
+{
+    m_radeTxFifo.append(float32Stereo);
+    if (!m_radeTxPaceTimer) {
+        m_radeTxPaceTimer = new QTimer(this);
+        m_radeTxPaceTimer->setTimerType(Qt::PreciseTimer);
+        m_radeTxPaceTimer->setInterval(5);
+        connect(m_radeTxPaceTimer, &QTimer::timeout, this, &AudioEngine::pumpRadeSeamTx);
+    }
+    if (!m_radeTxPaceTimer->isActive())
+        m_radeTxPaceTimer->start();
+    constexpr qsizetype kFrameBytes = 2 * static_cast<qsizetype>(sizeof(float));
+    const qsizetype prefillBytes =
+        qsizetype(DEFAULT_SAMPLE_RATE) * kRadeTxPrefillMs / 1000 * kFrameBytes;
+    if (!m_radeTxPrimed && m_radeTxFifo.size() >= prefillBytes) {
+        m_radeTxPrimed = true;
+        m_radeTxClock.start();
+        m_radeTxReleasedFrames = 0;
+        m_radeTxOverFrames = 0;
+        m_radeTxUnderruns = 0;
+        qCWarning(lcAudio) << "RADE TX pacer: primed with"
+                        << (m_radeTxFifo.size() / kFrameBytes * 1000 / DEFAULT_SAMPLE_RATE)
+                        << "ms of RADE modem audio";
+        pumpRadeSeamTx();
+    }
+}
+
+void AudioEngine::pumpRadeSeamTx()
+{
+    constexpr qsizetype kFrameBytes = 2 * static_cast<qsizetype>(sizeof(float));
+    if (!m_radeTxPrimed) {
+        // Waiting for the prefill; an idle, empty FIFO needs no timer.
+        if (m_radeTxFifo.isEmpty() && m_radeTxPaceTimer)
+            m_radeTxPaceTimer->stop();
+        return;
+    }
+    const qint64 targetFrames =
+        (m_radeTxClock.elapsed() + kRadeTxLeadMs) * DEFAULT_SAMPLE_RATE / 1000;
+    const qint64 dueFrames = targetFrames - m_radeTxReleasedFrames;
+    if (dueFrames <= 0)
+        return;
+    const qint64 haveFrames = m_radeTxFifo.size() / kFrameBytes;
+    const qint64 take = std::min(dueFrames, haveFrames);
+    if (take > 0) {
+        const qsizetype bytes = static_cast<qsizetype>(take) * kFrameBytes;
+        feedDaxTxAudioInternal(m_radeTxFifo.left(bytes), /*markExternalSource=*/false,
+                               /*forceRadioDaxRoute=*/true);
+        m_radeTxFifo.remove(0, bytes);
+        m_radeTxReleasedFrames += take;
+        m_radeTxOverFrames += take;
+    }
+    if (take < dueFrames) {
+        // Ran dry: the over ended (EOO + tail released) or RADE fell behind.
+        // Re-prime on the next audio so a mid-over stall costs one gap, not
+        // a stream of them.
+        if (m_transmitting.load(std::memory_order_acquire))
+            ++m_radeTxUnderruns;
+        qCWarning(lcAudio) << "RADE TX pacer: released" << m_radeTxOverFrames
+                        << "frames (" << (m_radeTxOverFrames * 1000 / DEFAULT_SAMPLE_RATE)
+                        << "ms), stalls while keyed" << m_radeTxUnderruns;
+        m_radeTxPrimed = false;
+        if (m_radeTxFifo.isEmpty() && m_radeTxPaceTimer)
+            m_radeTxPaceTimer->stop();
+    }
 }
 
 void AudioEngine::setTxMonitorRouting(bool on)
@@ -10667,6 +10767,30 @@ void AudioEngine::pumpWsprBeacon()
 
 void AudioEngine::feedDecodedSpeech(const QByteArray& pcm)
 {
+    {
+        const auto* f = reinterpret_cast<const float*>(pcm.constData());
+        const qsizetype n = pcm.size() / static_cast<qsizetype>(sizeof(float));
+        for (qsizetype i = 0; i < n; ++i)
+            m_radeSpeechPeak = std::max(m_radeSpeechPeak, std::fabs(f[i]));
+        m_radeSpeechFrames += n / 2;
+        if (!m_radeSpeechLogTimer.isValid())
+            m_radeSpeechLogTimer.start();
+        if (m_radeSpeechLogTimer.elapsed() >= 1000) {
+            const double peakDb = m_radeSpeechPeak > 1.0e-9f
+                ? 20.0 * std::log10(static_cast<double>(m_radeSpeechPeak)) : -180.0;
+            qCWarning(lcAudio).nospace()
+                << "RADE speech: 1 s frames " << m_radeSpeechFrames
+                << " peak " << QString::number(peakDb, 'f', 1) << " dBFS"
+                << " | output volume " << qRound(m_rxVolume.load() * 100) << "%"
+                << " muted " << (m_muted.load() ? "yes" : "no")
+                << " rxStreaming " << (isRxStreaming() ? "yes" : "no")
+                << " device " << ((m_audioDevice && m_audioDevice->isOpen()) ? "open" : "CLOSED")
+                << " queued " << m_radeRxBuffer.size() << " B";
+            m_radeSpeechFrames = 0;
+            m_radeSpeechPeak = 0.0f;
+            m_radeSpeechLogTimer.restart();
+        }
+    }
     if (!isRxStreaming() || !m_audioDevice || !m_audioDevice->isOpen()) return;
 
     // Decoded RADE speech goes into its own output-rate buffer. The drain

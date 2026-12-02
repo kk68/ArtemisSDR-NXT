@@ -932,6 +932,35 @@ void MainWindow::wireRadioModel()
         setKiwiSdrVirtualAntennaForSliceInternal(s->sliceId(), profileId,
                                                  /*selectSlice=*/false);
     });
+#ifdef HAVE_RADE
+    // RADE mute recovery: a previous session left RADE's temporary slice mute
+    // in place (see activateRADE()). Restore the operator's own mute once the
+    // backend's restored state has landed on the slice.
+    connect(&m_radioModel, &RadioModel::sliceAdded, this, [this](SliceModel* s) {
+        if (!s)
+            return;
+        auto& st = AppSettings::instance();
+        bool ok = false;
+        const int stuckSlice = st.value("RadeMuteRecoverySlice", "").toString().toInt(&ok);
+        if (!ok || stuckSlice != s->sliceId())
+            return;
+        const bool prevMute = st.value("RadeMuteRecoveryPrev", "False").toString() == "True";
+        QPointer<SliceModel> guard(s);
+        QTimer::singleShot(1500, this, [this, guard, prevMute]() {
+            if (!guard || guard->sliceId() == m_radeSliceId)
+                return;   // gone, or RADE is legitimately active on it again
+            guard->setAudioMute(prevMute);
+            auto& st2 = AppSettings::instance();
+            st2.remove("RadeMuteRecoverySlice");
+            st2.remove("RadeMuteRecoveryPrev");
+            st2.save();
+            qCWarning(lcRade) << "MainWindow: restored slice" << guard->sliceId()
+                              << "mute left on by RADE in a previous session";
+            statusBar()->showMessage(
+                tr("Slice audio was left muted by RADE last session; mute restored."), 10000);
+        });
+    });
+#endif
     connect(&m_radioModel, &RadioModel::memoryChanged,
             this, &MainWindow::syncMemorySpot);
     connect(&m_radioModel, &RadioModel::memoryRemoved,

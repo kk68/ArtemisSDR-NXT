@@ -55,6 +55,7 @@
 #include <QCoreApplication>
 #include <QMessageBox>
 #include <QStatusBar>
+#include <QElapsedTimer>
 #include <QTimer>
 
 #include <algorithm>
@@ -402,7 +403,20 @@ void MainWindow::activateRADE(int sliceId)
     // Remember which slice and its previous mute state
     m_radeSliceId = sliceId;
     m_radePrevMute = s->audioMute();
+    m_radePrevSliceMode = prevMode;
+    m_radePrevFilterLow = prevFilterLow;
+    m_radePrevFilterHigh = prevFilterHigh;
     s->setAudioMute(true);
+    // Recovery marker: RADE's mute is a temporary override. If this session
+    // ends without deactivateRADE() restoring it (crash, kill, a teardown
+    // path that misses it — KK68 2026-12-01: SunSDR slice came back muted),
+    // the next connect finds this and puts the operator's mute back.
+    {
+        auto& st = AppSettings::instance();
+        st.setValue("RadeMuteRecoverySlice", QString::number(sliceId));
+        st.setValue("RadeMuteRecoveryPrev", m_radePrevMute ? QString("True") : QString("False"));
+        st.save();
+    }
 
     // Auto-deactivate if the slice mode is changed externally (TCI, profile
     // load, remote SmartSDR client) — those paths bypass the VfoWidget and
@@ -422,9 +436,14 @@ void MainWindow::activateRADE(int sliceId)
     }
     // start() must be invoked on the worker thread
     bool ok = false;
+    QElapsedTimer radeStartTimer;
+    radeStartTimer.start();
     QMetaObject::invokeMethod(m_radeEngine, [this, &ok]() {
         ok = m_radeEngine->start();
     }, Qt::BlockingQueuedConnection);
+    // Timing evidence for the one-off ~49 s UI freeze on activation (KK68,
+    // 2026-12-01 16:46): which blocking step took the time.
+    qCWarning(lcRade) << "RADE activation: engine start took" << radeStartTimer.elapsed() << "ms";
     if (!ok) {
         qCWarning(lcRade) << "MainWindow: RADE engine failed to start — restoring slice state";
         deactivateRADE();
@@ -475,7 +494,12 @@ void MainWindow::activateRADE(int sliceId)
 
     // Only route mic→RADE when the RADE slice IS the TX slice.
     // If another slice is TX (e.g. USB voice), leave its audio path alone.
-    m_audio->setRadeMode(s->isTxSlice());
+    {
+        QElapsedTimer modeTimer;
+        modeTimer.start();
+        m_audio->setRadeMode(s->isTxSlice());
+        qCWarning(lcRade) << "RADE activation: TX mode switch took" << modeTimer.elapsed() << "ms";
+    }
 
     // TX path: mic -> RADEEngine (worker) -> sendModemTxAudio (main)
     connect(m_audio, &AudioEngine::txRawPcmReady,
@@ -524,7 +548,9 @@ void MainWindow::activateRADE(int sliceId)
         // A seam backend queues transmit audio host-side before it reaches
         // the PA (SunSDR: 32 x 5.12 ms ~= 164 ms); hold the carrier long
         // enough for the EOO frame to drain out of that queue too.
-        constexpr int kSeamTxQueueMarginMs = 200;
+        // ...plus the RADE TX pacer's prefill + lead
+        // (AudioEngine::kRadeTxPrefillMs + kRadeTxLeadMs = 180 ms).
+        constexpr int kSeamTxQueueMarginMs = 400;
         const int kEooPlaybackMs = RADEEngine::kEooFrameMs
                                  + RADEEngine::kEooSilenceTailMs
                                  + RADEEngine::kEooTransportMarginMs
@@ -568,6 +594,9 @@ void MainWindow::activateRADE(int sliceId)
     // Look up the channel live so it tracks if the user changes DAX assignment.
     int sid = sliceId;
     if (radeOverSeam) {
+        // The muted slice's silent speaker feed must not compete with the
+        // decoded speech in the output mix (AudioEngine::setRadeRxExclusive).
+        m_audio->setRadeRxExclusive(true);
         // Seam backend: the slice's own demodulated audio, PRE-mute (the
         // slice is muted above so the raw modem hiss leaves the speaker, and
         // per the IRadioBackend contract that mute does not reach this
@@ -705,6 +734,12 @@ void MainWindow::deactivateRADE()
                        this, &MainWindow::onRadeSliceModeChanged);
             s->setAudioMute(m_radePrevMute);
         }
+        {
+            auto& st = AppSettings::instance();
+            st.remove("RadeMuteRecoverySlice");
+            st.remove("RadeMuteRecoveryPrev");
+            st.save();
+        }
         // Clear RADE status label and disconnect VFO signal connections before resetting sliceId.
         // Do this here (with m_radeSliceId still valid) rather than in the m_radeEngine block
         // below where the slice ID has already been cleared.
@@ -729,6 +764,7 @@ void MainWindow::deactivateRADE()
     syncKiwiSdrTransmitMute();
 
     m_audio->setRadeMode(false);
+    m_audio->setRadeRxExclusive(false);
     m_radioModel.setDigitalVoiceTxSlice(-1);
     m_audio->clearTxAccumulators();  // flush stale RADE modem data (self-marshals)
     m_appletPanel->phoneCwApplet()->setRadeActive(false);

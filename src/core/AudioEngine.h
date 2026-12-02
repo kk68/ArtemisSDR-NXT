@@ -248,6 +248,15 @@ public:
 
     // RADE digital voice mode
     void setRadeMode(bool on);
+    // Built-in RADE on a backend that demodulates in this process (SunSDR,
+    // ANAN, HL2, Icom). Such a backend keeps sending the muted RADE slice's
+    // speaker feed as full-rate SILENCE, unlike a Flex, whose muted slice
+    // simply stops; two live streams then fight over the output and the
+    // decoded speech starves (KK68 2026-12-01: ~24k frames/s cap-trimmed,
+    // synced RADE with no audio). While set, silent main-RX blocks are
+    // dropped before the mix so decoded RADE speech owns the output; a block
+    // carrying real audio (another audible receiver) still passes.
+    void setRadeRxExclusive(bool on) { m_radeRxExclusive.store(on, std::memory_order_release); }
     bool isRadeMode() const { return m_radeMode; }
 
     // Sends RADE modem output (float32 PCM) as VITA-49 packets via m_txSocket
@@ -1082,6 +1091,30 @@ private:
     QByteArray    m_voxAccumulator;     // accumulate PCM for VOX/met_in_rx stream
     QByteArray    m_txFloatAccumulator;  // accumulate float32 PCM for RADE modem TX
     QByteArray    m_daxPreTxBuffer;      // short rolling pre-TX buffer for low-latency DAX mode
+    std::atomic<bool> m_radeRxExclusive{false};
+    // Once-a-second RADE decoded-speech health line (level + output gain/mute),
+    // so "synced but silent" can be told apart from "muted/zero output".
+    // RADE transmit pacer for seam backends (SunSDR, ANAN, HL2, Icom). RADE
+    // emits its modem waveform in 120 ms bursts (one 12-feature frame); a
+    // Flex absorbs that in the radio, but a seam backend's TX queue drains
+    // every few ms and sends SILENCE when it runs dry, so unpaced bursts put
+    // gaps in every frame and the far end cannot decode (KK68 2026-12-01,
+    // ANAN: power 0/80 W alternating, no FreeDV Reporter decode). Prefill one
+    // frame plus margin per over, then release at real time a little ahead.
+    void queueRadeSeamTx(const QByteArray& float32Stereo);
+    void pumpRadeSeamTx();
+    QByteArray m_radeTxFifo;
+    QTimer*    m_radeTxPaceTimer{nullptr};
+    QElapsedTimer m_radeTxClock;
+    qint64     m_radeTxReleasedFrames{0};
+    qint64     m_radeTxOverFrames{0};
+    int        m_radeTxUnderruns{0};
+    bool       m_radeTxPrimed{false};
+    static constexpr int kRadeTxPrefillMs = 150;
+    static constexpr int kRadeTxLeadMs = 30;
+    QElapsedTimer m_radeSpeechLogTimer;
+    qint64 m_radeSpeechFrames{0};
+    float  m_radeSpeechPeak{0.0f};
     std::atomic<bool> m_radeMode{false}; // RADE digital voice mode active (atomic: cross-thread)
     std::atomic<float> m_pcMicGain{1.0f};     // client-side PC mic gain (0.0-1.0)
     std::atomic<bool>  m_daxTxMode{false};    // DAX TX mode: VirtualAudioBridge handles TX
