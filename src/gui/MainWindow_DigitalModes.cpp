@@ -57,11 +57,35 @@
 #include <QStatusBar>
 #include <QElapsedTimer>
 #include <QTimer>
+#include <QHash>
 
 #include <algorithm>
 #include <cmath>
 
 namespace AetherSDR {
+
+namespace {
+// RADE runs in the data mode on the band's voice sideband. That IS the
+// FreeDV convention: qso.freedv.org lists 160/80/40 m calling frequencies
+// as LSB (7.177 LSB) and 60 m / 30 m and up as USB. 60 m is USB despite
+// being below 10 MHz (#875), and 30 m is USB, so inside a ham band go by
+// the band table. Outside one (GEN listening, 2200 m / 630 m) use the
+// below-10-MHz LSB habit: 2.5 MHz or 5.0 MHz in DIGU was the odd one out.
+QString radeModeForFrequency(double freqMhz)
+{
+    for (const auto& band : kBands) {
+        if (freqMhz < band.lowMhz || freqMhz > band.highMhz)
+            continue;
+        const QString def(band.defaultMode);
+        if (def == "LSB")
+            return QStringLiteral("DIGL");
+        if (def == "USB" || def == "DIGU")
+            return QStringLiteral("DIGU");
+        break;   // CW / AM / FM band: no voice sideband, fall through
+    }
+    return freqMhz < 10.0 ? QStringLiteral("DIGL") : QStringLiteral("DIGU");
+}
+} // namespace
 
 void MainWindow::scheduleDigitalVoiceAutoStart()
 {
@@ -383,14 +407,7 @@ void MainWindow::activateRADE(int sliceId)
     // despite being below 10 MHz (#875). This IS the FreeDV convention:
     // qso.freedv.org lists 160/80/40 m calling frequencies as LSB (7.177 LSB)
     // and 60 m / 20 m and up as USB. Do not force DIGU on every band.
-    double freqMhz = s->frequency();
-    QString mode = "DIGU";
-    for (const auto& band : AetherSDR::kBands) {
-        if (freqMhz >= band.lowMhz && freqMhz <= band.highMhz) {
-            mode = (QString(band.defaultMode) == "LSB") ? "DIGL" : "DIGU";
-            break;
-        }
-    }
+    const QString mode = radeModeForFrequency(s->frequency());
     const QString prevMode       = s->mode();
     const int     prevFilterLow  = s->filterLow();
     const int     prevFilterHigh = s->filterHigh();
@@ -424,6 +441,15 @@ void MainWindow::activateRADE(int sliceId)
     connect(s, &SliceModel::modeChanged,
             this, &MainWindow::onRadeSliceModeChanged,
             Qt::UniqueConnection);
+
+    // The sideband is a property of the band, not of the moment RADE was
+    // switched on: moving 20 m -> 80 m with RADE running must go DIGU -> DIGL
+    // (KK68 2026-12-01: 80 m stayed in DIGU). Deferred one event-loop turn
+    // so a band-stack recall that sets frequency then mode settles first.
+    disconnect(m_radeBandConn);
+    m_radeBandConn = connect(s, &SliceModel::frequencyChanged, this, [this, sliceId](double) {
+        QTimer::singleShot(0, this, [this, sliceId] { applyRadeBandSideband(sliceId); });
+    });
 
     // Create RADE engine on a worker thread for multi-core utilization
     if (!m_radeEngine) {
@@ -734,6 +760,7 @@ void MainWindow::deactivateRADE()
                        this, &MainWindow::onRadeSliceModeChanged);
             s->setAudioMute(m_radePrevMute);
         }
+        disconnect(m_radeBandConn);
         {
             auto& st = AppSettings::instance();
             st.remove("RadeMuteRecoverySlice");
@@ -835,6 +862,43 @@ void MainWindow::onRadeSliceModeChanged(const QString& mode)
     // if the mode leaves that family so audio_mute is always restored.
     if (mode != "DIGU" && mode != "DIGL")
         deactivateRADE();
+}
+
+void MainWindow::applyRadeBandSideband(int sliceId)
+{
+    if (sliceId != m_radeSliceId)
+        return;   // RADE moved or was switched off before this ran
+    auto* s = m_radioModel.slice(sliceId);
+    if (!s)
+        return;
+    const QString cur = s->mode();
+    if (cur != "DIGU" && cur != "DIGL")
+        return;   // onRadeSliceModeChanged() handles leaving the data modes
+    const QString want = radeModeForFrequency(s->frequency());
+    if (cur == want)
+        return;   // same band, or same sideband: nothing to do
+
+    qCWarning(lcRade) << "RADE: band change to" << s->frequency() << "MHz, sideband"
+                      << cur << "->" << want;
+    s->setMode(want);
+    if (want == "DIGL")
+        s->setFilterWidth(-2250, -750);
+    else
+        s->setFilterWidth(750, 2250);
+
+    // The mode restored when RADE is switched off should match this band
+    // too, otherwise leaving RADE on 80 m puts back the USB from 20 m.
+    static const QHash<QString, QString> kFlip{
+        {"USB", "LSB"}, {"LSB", "USB"}, {"DIGU", "DIGL"}, {"DIGL", "DIGU"}};
+    const bool wantLower = (want == "DIGL");
+    const bool prevLower = (m_radePrevSliceMode == "LSB" || m_radePrevSliceMode == "DIGL");
+    const bool prevUpper = (m_radePrevSliceMode == "USB" || m_radePrevSliceMode == "DIGU");
+    if ((wantLower && prevUpper) || (!wantLower && prevLower)) {
+        m_radePrevSliceMode = kFlip.value(m_radePrevSliceMode);
+        m_radePrevFilterLow  = -m_radePrevFilterLow;
+        m_radePrevFilterHigh = -m_radePrevFilterHigh;
+        std::swap(m_radePrevFilterLow, m_radePrevFilterHigh);
+    }
 }
 
 void MainWindow::activateFdvDisplay(int sliceId)

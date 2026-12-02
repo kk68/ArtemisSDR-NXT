@@ -1759,6 +1759,8 @@ private:
     void activateRADE(int sliceId);
     void deactivateRADE();
     void onRadeSliceModeChanged(const QString& mode);
+    void applyRadeBandSideband(int sliceId);          // re-pick DIGL/DIGU after a band change
+    QMetaObject::Connection m_radeBandConn;           // RADE slice frequencyChanged → sideband
     void startFreeDvReporting(int sliceId);
     void stopFreeDvReporting(int sliceId);
     // FreeDV Docker waveform sync/SNR display state
