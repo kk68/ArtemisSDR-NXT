@@ -1304,8 +1304,14 @@ private:
 #ifdef HAVE_NVIDIA_AFX
     std::unique_ptr<NvidiaAfxFilter> m_nvAfx;
     std::unique_ptr<NvidiaAfxFilter> m_kiwiSdrNvAfx;
+    // Loading the AFX model can take tens of seconds the first time; it runs
+    // on a worker and is installed here when ready (see setNvAfxEnabled).
+    void finishNvAfxEnable(std::shared_ptr<std::unique_ptr<NvidiaAfxFilter>> holder,
+                           quint64 generation, qint64 loadMs);
 #endif
     std::atomic<bool> m_nvAfxEnabled{false};
+    std::atomic<bool> m_nvAfxLoading{false};
+    quint64 m_nvAfxLoadGeneration{0};   // generation the pending load belongs to (m_dspMutex)
 
     // Client-side parametric EQ, independent instances for RX and TX.
     std::unique_ptr<ClientEq> m_clientEqRx;

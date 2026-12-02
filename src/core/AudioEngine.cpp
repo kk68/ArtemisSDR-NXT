@@ -8504,7 +8504,22 @@ void AudioEngine::setDfnrPostFilterBeta(float) {}
 
 void AudioEngine::setNvAfxEnabled(bool on)
 {
-    if (m_nvAfxEnabled == on) return;
+    if (on && m_nvAfxLoading.load()) {
+        std::lock_guard<std::recursive_mutex> lock(m_dspMutex);
+        if (m_nvAfxLoadGeneration == m_dspConfigurationGeneration)
+            return;   // a still-valid load is already on its way
+        m_nvAfxLoading = false;   // stale load: start a fresh one below
+    }
+    if (m_nvAfxEnabled == on) {
+        if (!on && m_nvAfxLoading.load()) {
+            // Switched off while still loading: invalidate the pending load.
+            std::lock_guard<std::recursive_mutex> lock(m_dspMutex);
+            ++m_dspConfigurationGeneration;
+            m_nvAfxLoading = false;
+            emit nvAfxEnabledChanged(false);
+        }
+        return;
+    }
     std::unique_lock<std::recursive_mutex> lock(m_dspMutex);
     ++m_dspConfigurationGeneration;
     if (on) {
@@ -8513,16 +8528,41 @@ void AudioEngine::setNvAfxEnabled(bool on)
         if (m_rn2Enabled)  setRn2Enabled(false);
         if (m_nr4Enabled)  setNr4Enabled(false);
         if (m_dfnrEnabled) setDfnrEnabled(false);
-        if (m_nvAfxEnabled) setNvAfxEnabled(false);
         if (m_mnrEnabled)  setMnrEnabled(false);
-        m_nvAfx = createNvAfxFilter(QStringLiteral("Flex"));
-        if (!m_nvAfx) {
-            m_nvAfx.reset();
-            emit nvAfxEnabledChanged(false);
+        // Do NOT build the filter here. This runs on the audio thread with
+        // m_dspMutex held, and loading the NVIDIA model took ~55 s on first
+        // use: every bit of RX audio stopped for that long, and the backlog
+        // was then trimmed (KK68 2026-12-01, ANAN-7000DLE, BNR restored at
+        // start-up). Load it on a worker and install it when it is ready;
+        // the generation check drops it if anything changed meanwhile.
+        const quint64 generation = m_dspConfigurationGeneration;
+        const NvidiaAfxFilter::RateDomain rateDomain =
+            m_rxOutputRate.load(std::memory_order_relaxed) == 48000
+                ? NvidiaAfxFilter::RateDomain::Native48k
+                : NvidiaAfxFilter::RateDomain::Legacy24k;
+        m_nvAfxLoading = true;
+        m_nvAfxLoadGeneration = generation;
+        lock.unlock();
+        std::lock_guard<std::mutex> taskLock(m_dspInitializationTasksMutex);
+        if (m_dspInitializationStopping) {
+            m_nvAfxLoading = false;
             return;
         }
-        m_nvAfx->setIntensity(NvidiaBnrSettings::intensity());
-        m_nvAfxEnabled = true;
+        QPointer<AudioEngine> self(this);
+        m_dspInitializationTasks.addFuture(QtConcurrent::run([self, generation, rateDomain]() {
+            QElapsedTimer t;
+            t.start();
+            auto holder = std::make_shared<std::unique_ptr<NvidiaAfxFilter>>(
+                std::make_unique<NvidiaAfxFilter>(QString(), rateDomain));
+            const qint64 ms = t.elapsed();
+            if (!self)
+                return;
+            QMetaObject::invokeMethod(self.data(), [self, holder, generation, ms]() {
+                if (self)
+                    self->finishNvAfxEnable(holder, generation, ms);
+            }, Qt::QueuedConnection);
+        }));
+        return;
     } else {
         m_nvAfxEnabled = false;
         m_nvAfx.reset();
@@ -8539,6 +8579,40 @@ void AudioEngine::setNvAfxEnabled(bool on)
     }
     qCDebug(lcAudio) << "AudioEngine: NVIDIA AFX denoiser" << (on ? "enabled" : "disabled");
     emit nvAfxEnabledChanged(on);
+}
+
+void AudioEngine::finishNvAfxEnable(std::shared_ptr<std::unique_ptr<NvidiaAfxFilter>> holder,
+                                    quint64 generation, qint64 loadMs)
+{
+    std::unique_lock<std::recursive_mutex> lock(m_dspMutex);
+    if (generation != m_nvAfxLoadGeneration) {
+        return;   // superseded by a newer load; that one owns the flag
+    }
+    if (!m_nvAfxLoading.load() || generation != m_dspConfigurationGeneration) {
+        // Switched off, or another NR mode / rate change happened meanwhile.
+        m_nvAfxLoading = false;
+        qCWarning(lcAudio) << "AudioEngine: BNR load finished after" << loadMs
+                           << "ms but the DSP setup changed meanwhile; discarded";
+        return;
+    }
+    m_nvAfxLoading = false;
+    std::unique_ptr<NvidiaAfxFilter> filter = holder ? std::move(*holder) : nullptr;
+    if (!filter || !filter->isValid()) {
+        qCWarning(lcAudio).noquote()
+            << "AudioEngine: NVIDIA AFX denoiser unavailable -"
+            << (filter ? filter->lastError() : QStringLiteral("no filter"));
+        lock.unlock();
+        emit nvAfxEnabledChanged(false);
+        return;
+    }
+    m_nvAfx = std::move(filter);
+    m_nvAfx->setIntensity(NvidiaBnrSettings::intensity());
+    m_nvAfxEnabled = true;
+    lock.unlock();
+    qCWarning(lcAudio) << "AudioEngine: BNR (NVIDIA AFX) ready, model load took"
+                       << loadMs << "ms (audio kept running)";
+    scheduleAllKiwiDspStateInitialization();
+    emit nvAfxEnabledChanged(true);
 }
 
 void AudioEngine::setNvAfxIntensity(float ratio)

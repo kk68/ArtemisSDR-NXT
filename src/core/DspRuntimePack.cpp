@@ -1,4 +1,5 @@
 #include "DspRuntimePack.h"
+#include "AppDataRoot.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -25,12 +26,10 @@ QString packName(DspRuntimePack::Kind kind)
     return kind == DspRuntimePack::Nr4 ? QStringLiteral("nr4") : QStringLiteral("dfnr");
 }
 
-QString appDataRoot()
+QString runtimesRoot()
 {
-    QString root = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    if (root.isEmpty())
-        root = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-    return QDir(root).filePath(QStringLiteral("dsp-runtimes"));
+    // Fixed folder, not AppLocalDataLocation: see AppDataRoot.h.
+    return QDir(appDataRoot()).filePath(QStringLiteral("dsp-runtimes"));
 }
 }
 
@@ -45,7 +44,7 @@ DspRuntimePack::~DspRuntimePack() { cancel(); }
 
 QString DspRuntimePack::cacheRoot() const
 {
-    return QDir(appDataRoot()).filePath(packName(m_kind));
+    return QDir(runtimesRoot()).filePath(packName(m_kind));
 }
 
 QString DspRuntimePack::installDirectory() const
@@ -71,7 +70,12 @@ bool DspRuntimePack::isInstalled() const
 
 QString DspRuntimePack::statusText() const
 {
-    return isInstalled() ? tr("Installed — ready") : tr("Not installed");
+    if (!isInstalled())
+        return tr("Not installed");
+    // Installed this session: the DLL search path is set at startup, so the
+    // selector stays off until a restart. Say so instead of "ready".
+    return m_installedAtStartup ? tr("Installed — ready")
+                                : tr("Installed — restart ArtemisSDR-NXT to activate");
 }
 
 QString DspRuntimePack::archiveUrl() const
@@ -90,6 +94,11 @@ QByteArray DspRuntimePack::archiveSha256() const
 
 void DspRuntimePack::prepareRuntimeSearchPath()
 {
+    // Packs that earlier builds installed into the nested org/app folder move
+    // to the fixed one first, so downloader, loader and DLL search agree.
+    migrateLegacyAppDataDir(QStringLiteral("dsp-runtimes/nr4"));
+    migrateLegacyAppDataDir(QStringLiteral("dsp-runtimes/dfnr"));
+    migrateLegacyAppDataDir(QStringLiteral("nvidia-afx"));
 #ifdef Q_OS_WIN
     QStringList dirs;
     for (Kind kind : {Nr4, Dfnr}) {

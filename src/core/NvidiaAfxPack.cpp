@@ -1,6 +1,7 @@
 #ifdef HAVE_NVIDIA_AFX
 
 #include "NvidiaAfxPack.h"
+#include "AppDataRoot.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -219,10 +220,9 @@ bool NvidiaAfxPack::hasSupportedGpu()
 
 QString NvidiaAfxPack::cacheRoot()
 {
-    QString data = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    if (data.isEmpty())
-        data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-    return QDir(data).filePath(QStringLiteral("nvidia-afx"));
+    // Fixed folder, not AppLocalDataLocation: see AppDataRoot.h. Must match
+    // resolvePackDir() in NvidiaAfxFilter.cpp.
+    return QDir(appDataRoot()).filePath(QStringLiteral("nvidia-afx"));
 }
 
 QString NvidiaAfxPack::installedPackDir()

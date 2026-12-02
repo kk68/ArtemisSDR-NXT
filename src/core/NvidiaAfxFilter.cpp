@@ -1,6 +1,7 @@
 #ifdef HAVE_NVIDIA_AFX
 
 #include "NvidiaAfxFilter.h"
+#include "AppDataRoot.h"
 #include "Resampler.h"
 
 #include <QCoreApplication>
@@ -119,10 +120,9 @@ static QString resolvePackDir(const QString& explicitDir)
     // sync with NvidiaAfxPack::cacheRoot() (kept separate so the hardware test,
     // which links only this filter, doesn't drag in the whole pack + its
     // Network/Concurrent deps).
-    QString data = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    if (data.isEmpty())
-        data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-    return QDir(data).filePath(QStringLiteral("nvidia-afx/current"));
+    // Fixed folder (AppDataRoot.h): AppLocalDataLocation moved between the
+    // download and the load, so BNR never found its own pack.
+    return QDir(appDataRoot()).filePath(QStringLiteral("nvidia-afx/current"));
 }
 
 // Find the per-arch denoiser model: features/denoiser/models/sm_XX/denoiser_48k.trtpkg
