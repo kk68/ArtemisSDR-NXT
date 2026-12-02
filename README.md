@@ -2,7 +2,7 @@
 
 *Open source. Native protocols. One app for SunSDR2, ANAN and more.*
 
-**Current version: v1.0.0**
+**Current version: v1.0.1**
 
 ⬇️ [**Download Latest Release**](https://github.com/kk68/ArtemisSDR-NXT/releases/latest)  ·  📘 [**Quick Start Guide**](START_HERE.md)  ·  📝 [What's new](CHANGELOG.md)  ·  💬 [Discussions](https://github.com/kk68/ArtemisSDR-NXT/discussions)  ·  🐛 [Issues](https://github.com/kk68/ArtemisSDR-NXT/issues)
 
@@ -20,6 +20,19 @@ ArtemisSDR-NXT is maintained by Kosta Kanchev (K0KOZ). It is based on
 client by Jeremy (KK7GWY) and the AetherSDR contributors, and is released under
 the GPL v3. It is the C++ successor to K0KOZ's Thetis-based
 [ArtemisSDR](https://github.com/kk68/ArtemisSDR).
+
+### What's new in v1.0.1
+
+- **Stream In / Stream Out**: separate virtual-cable input and output with
+  their own sample rate, buffer and ring settings, for VarAC, VARA / Winlink
+  and other soundcard modems. PC mute does not mute them.
+- **FreeDV RADE built in** on SunSDR2 DX, ANAN and other non-Flex radios
+  (receive verified on air; transmit in on-air testing), with click-to-tune
+  from FreeDV Reporter.
+- **TX ARMED** badge whenever an automatic transmitter is armed.
+- Fixes: wrong output power until the RF slider was moved; NR4 / BNR asking
+  to be downloaded again after every restart; BNR model load no longer
+  stalls receive audio.
 
 ### What's new in v1.0.0
 
