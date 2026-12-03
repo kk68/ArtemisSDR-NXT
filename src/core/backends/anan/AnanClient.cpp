@@ -137,7 +137,10 @@ bool AnanClient::start(const Endpoint& radio, const CommandState& initial)
     m_seqGeneral = m_seqHighPriority = m_seqRx = m_seqTx = 0;
     m_lastIqSeq.fill(0);
     m_lastStatusSeq = 0;
+    m_lastMicSeq = 0;
     m_stats = LinkStats{};
+    m_gapWindow.reset();
+    m_txBytes.store(0, std::memory_order_relaxed);
     m_sawIq = false;
     m_pendingAntennas = PendingAntennas{};
 
@@ -460,6 +463,7 @@ AnanClient::NativeDucSender AnanClient::nativeDucSender() const
     sender.descriptor = m_socket->socketDescriptor();
     sender.ipv4 = m_radio.address.toIPv4Address();
     sender.port = static_cast<quint16>(m_radio.portBase + 4);   // 1029: DUC IQ
+    sender.sentBytes = &m_txBytes;
     return sender;
 }
 
@@ -480,14 +484,19 @@ bool AnanClient::NativeDucSender::send(const std::uint8_t* data, std::size_t siz
     const ssize_t sent = ::sendto(static_cast<int>(descriptor), data, size, 0,
                                   reinterpret_cast<const sockaddr*>(&to), sizeof(to));
 #endif
-    return sent == static_cast<decltype(sent)>(size);
+    const bool ok = sent == static_cast<decltype(sent)>(size);
+    if (ok && sentBytes)
+        sentBytes->fetch_add(size, std::memory_order_relaxed);
+    return ok;
 }
 
 void AnanClient::sendTo(const std::uint8_t* data, std::size_t size, int radioPort)
 {
-    m_socket->writeDatagram(reinterpret_cast<const char*>(data),
-                            static_cast<qsizetype>(size), m_radio.address,
-                            static_cast<quint16>(radioPort));
+    const qint64 sent = m_socket->writeDatagram(reinterpret_cast<const char*>(data),
+                                                static_cast<qsizetype>(size), m_radio.address,
+                                                static_cast<quint16>(radioPort));
+    if (sent > 0)
+        m_txBytes.fetch_add(static_cast<std::uint64_t>(sent), std::memory_order_relaxed);
 }
 
 // Independent sequence counter per destination port: a shared counter makes
@@ -553,6 +562,7 @@ void AnanClient::sendTxSpecific()
 // switch over the stream family.
 void AnanClient::onReadyRead()
 {
+    m_gapWindow.onWakeup();
     while (m_socket->hasPendingDatagrams()) {
         const QNetworkDatagram datagram = m_socket->receiveDatagram();
         const QByteArray data = datagram.data();
@@ -573,6 +583,44 @@ void AnanClient::onReadyRead()
         }
         // 1027..1034 wideband: not consumed yet.
     }
+    publishLinkCountersIfDue();
+}
+
+void AnanClient::publishLinkCountersIfDue()
+{
+    if (!m_running || !m_gapWindow.due())
+        return;
+    const LinkGapWindow::Figures gaps = m_gapWindow.close();
+    IRadioBackend::LinkStats c;
+    c.rxBytes = static_cast<qint64>(m_stats.bytesReceived);
+    c.txBytes = static_cast<qint64>(m_txBytes.load(std::memory_order_relaxed));
+    c.rxPackets = m_stats.iqPackets + m_stats.statusPackets + m_stats.micPackets;
+    c.rxPacketsLost = m_stats.iqPacketsMissing;
+    // Protocol 2 streams both ways on a clock; no reply answers a specific
+    // frame of ours, so there is no round trip to time. -1 = not measured.
+    c.rttMs = -1;
+    c.gapMs = gaps.meanGapMs;
+    c.gapMaxMs = gaps.maxGapMs;
+    c.jitterMs = gaps.jitterMs;
+    c.localEndpoint = QStringLiteral("%1:%2")
+        .arg(m_socket->localAddress().toString()).arg(m_socket->localPort());
+    // The radio's own breakdown: each DDC that has carried IQ this session,
+    // then the high-priority status and mic channels (all sequenced).
+    for (int ddc = 0; ddc < kMaxDdc; ++ddc) {
+        const auto i = static_cast<std::size_t>(ddc);
+        if (m_stats.ddcPackets[i] == 0)
+            continue;
+        c.streams.append({QStringLiteral("DDC%1 IQ").arg(ddc),
+                          static_cast<qint64>(m_stats.ddcBytes[i]), m_stats.ddcPackets[i],
+                          static_cast<qint64>(m_stats.ddcMissing[i])});
+    }
+    c.streams.append({QStringLiteral("Status"), static_cast<qint64>(m_stats.statusBytes),
+                      m_stats.statusPackets, static_cast<qint64>(m_stats.statusPacketsMissing)});
+    if (m_stats.micPackets > 0) {
+        c.streams.append({QStringLiteral("Mic"), static_cast<qint64>(m_stats.micBytes),
+                          m_stats.micPackets, static_cast<qint64>(m_stats.micPacketsMissing)});
+    }
+    emit linkCountersUpdated(c);
 }
 
 void AnanClient::trackIqSequence(int ddc)
@@ -582,6 +630,12 @@ void AnanClient::trackIqSequence(int ddc)
     const std::uint32_t seq = m_iqScratch.sequence;
     if (seq != last + 1 && seq != 0 && last != 0) {
         ++m_stats.iqSequenceErrors;
+        // Forward gaps only: a reordered or repeated frame skipped nothing.
+        const std::uint32_t skipped = seq - (last + 1);
+        if (skipped < 0x80000000u) {
+            m_stats.iqPacketsMissing += skipped;
+            m_stats.ddcMissing[static_cast<std::size_t>(ddc)] += skipped;
+        }
         emit sequenceErrorsChanged(m_stats.iqSequenceErrors);
         // Once a second at most: enough to see a dropout pattern in the log
         // without the log becoming the dropout.
@@ -603,6 +657,8 @@ void AnanClient::handleIq(std::span<const std::uint8_t> packet, int ddc)
     trackIqSequence(ddc);   // pair frames count too: a remote dropout hits them first
     // A diversity-only session has no DDC2: pair IQ also establishes liveness.
     ++m_stats.iqPackets;
+    ++m_stats.ddcPackets[static_cast<std::size_t>(ddc)];
+    m_stats.ddcBytes[static_cast<std::size_t>(ddc)] += packet.size();
     m_stats.lastIqMs = m_clock.elapsed();
     if (!m_sawIq) {
         m_sawIq = true;
@@ -645,9 +701,13 @@ void AnanClient::handleStatus(std::span<const std::uint8_t> packet)
     }
     if (status->sequence != m_lastStatusSeq + 1 && status->sequence != 0 && m_lastStatusSeq != 0) {
         ++m_stats.statusSequenceErrors;
+        const std::uint32_t skipped = status->sequence - (m_lastStatusSeq + 1);
+        if (skipped < 0x80000000u)
+            m_stats.statusPacketsMissing += skipped;
     }
     m_lastStatusSeq = status->sequence;
     ++m_stats.statusPackets;
+    m_stats.statusBytes += packet.size();
     emit statusReceived(*status);
 }
 
@@ -658,7 +718,14 @@ void AnanClient::handleMic(std::span<const std::uint8_t> packet)
     if (!decodeMicPacket(packet, sequence, samples)) {
         return;
     }
+    if (sequence != m_lastMicSeq + 1 && sequence != 0 && m_lastMicSeq != 0) {
+        const std::uint32_t skipped = sequence - (m_lastMicSeq + 1);
+        if (skipped < 0x80000000u)
+            m_stats.micPacketsMissing += skipped;
+    }
+    m_lastMicSeq = sequence;
     ++m_stats.micPackets;
+    m_stats.micBytes += packet.size();
     emit micReceived(samples);
 }
 

@@ -1085,6 +1085,7 @@ void AnanBackend::startTxPacerThread()
                     // Silence is safer than replaying speech when capture stalls.
                     packet.fill({});
                     ++underruns;
+                    m_txPath.silencePadded.fetch_add(1, std::memory_order_relaxed);
                 }
             } else {
                 packet.fill({});
@@ -1100,16 +1101,30 @@ void AnanBackend::startTxPacerThread()
             }
             const DucDatagram datagram = encodeDucPacket(sequence++, packet);
             if (!sender.send(datagram.data(), datagram.size())) {
+                m_txPath.sendFailures.fetch_add(1, std::memory_order_relaxed);
                 QMetaObject::invokeMethod(this, [this]() {
                     m_txSession.onUnderrun();
                     publishTransmitState();
                 }, Qt::QueuedConnection);
                 break;
             }
+            m_txPath.packets.fetch_add(1, std::memory_order_relaxed);
 #ifdef Q_OS_WIN
             ::QueryPerformanceCounter(&counter);
-            nextTarget = advanceDucDeadline(nextTarget, counter.QuadPart, ticksPerPacket).nextTarget;
+            // How far past its deadline this packet actually left.
+            m_txPath.noteLateUs(static_cast<int>(std::max<LONGLONG>(0,
+                (counter.QuadPart - nextTarget) * 1'000'000 / frequency.QuadPart)));
+            {
+                const TxDeadlineAdvance advance =
+                    advanceDucDeadline(nextTarget, counter.QuadPart, ticksPerPacket);
+                if (advance.resynchronized)
+                    m_txPath.lateResyncs.fetch_add(1, std::memory_order_relaxed);
+                nextTarget = advance.nextTarget;
+            }
 #else
+            m_txPath.noteLateUs(static_cast<int>(std::max<long long>(0,
+                std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - nextTarget).count())));
             nextTarget += std::chrono::duration_cast<std::chrono::steady_clock::duration>(kDucPacketPeriod);
 #endif
         }

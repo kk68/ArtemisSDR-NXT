@@ -90,6 +90,20 @@ int main(int argc, char** argv)
               && stream.telemetryPackets() == 0,
           "counts IQ datagrams per receiver apart from telemetry");
 
+    // The radio hands its stream to TX while keyed; the first datagram after
+    // the pause carries a far-advanced sequence and must not read as loss.
+    // A stale pre-key datagram can consume an explicit resync first, so the
+    // pause itself is the evidence.
+    spinFor(300);
+    radio.writeDatagram(frame(9000), QHostAddress::LocalHost, stream.localPort());
+    spinFor(30);
+    check(delivered == 5 && stream.missingPackets() == 2,
+          "a sequence jump after a >250 ms pause restarts the count, not loss");
+    radio.writeDatagram(frame(9005), QHostAddress::LocalHost, stream.localPort());
+    spinFor(30);
+    check(delivered == 6 && stream.missingPackets() == 6,
+          "a jump without a pause is still counted as loss");
+
     stream.startIdleTraffic();
     spinFor(35);
     QList<QByteArray> idlePackets;

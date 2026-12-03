@@ -370,6 +370,14 @@ public:
         setCursor(Qt::PointingHandCursor);
     }
 
+    void setTitle(const QString& title)
+    {
+        if (m_title == title)
+            return;
+        m_title = title;
+        update();
+    }
+
     void setSeries(QVector<Series> series, int rangeSeconds)
     {
         m_series = std::move(series);
@@ -1163,26 +1171,32 @@ NetworkDiagnosticsDialog::NetworkDiagnosticsDialog(RadioModel* model,
     addDiagnosticsPanelContent(rateGroup, rateGrid);
 
     row = 0;
-    rateGrid->addWidget(makeNote(
+    m_rateNoteLabel = makeNote(
         "Current receive/transmit bitrates by stream type. Large swings can indicate "
-        "bursty delivery even when no packets are lost."), row++, 0, 1, 2);
-    rateGrid->addWidget(new QLabel("Audio:"), row, 0);
+        "bursty delivery even when no packets are lost.");
+    rateGrid->addWidget(m_rateNoteLabel, row++, 0, 1, 2);
+    m_rateNameLabels[0] = new QLabel("Audio:");
+    rateGrid->addWidget(m_rateNameLabels[0], row, 0);
     m_audioRateLabel = makeVal();
     rateGrid->addWidget(m_audioRateLabel, row++, 1);
 
-    rateGrid->addWidget(new QLabel("FFT:"), row, 0);
+    m_rateNameLabels[1] = new QLabel("FFT:");
+    rateGrid->addWidget(m_rateNameLabels[1], row, 0);
     m_fftRateLabel = makeVal();
     rateGrid->addWidget(m_fftRateLabel, row++, 1);
 
-    rateGrid->addWidget(new QLabel("Waterfall:"), row, 0);
+    m_rateNameLabels[2] = new QLabel("Waterfall:");
+    rateGrid->addWidget(m_rateNameLabels[2], row, 0);
     m_wfRateLabel = makeVal();
     rateGrid->addWidget(m_wfRateLabel, row++, 1);
 
-    rateGrid->addWidget(new QLabel("Meters:"), row, 0);
+    m_rateNameLabels[3] = new QLabel("Meters:");
+    rateGrid->addWidget(m_rateNameLabels[3], row, 0);
     m_meterRateLabel = makeVal();
     rateGrid->addWidget(m_meterRateLabel, row++, 1);
 
-    rateGrid->addWidget(new QLabel("DAX:"), row, 0);
+    m_rateNameLabels[4] = new QLabel("DAX:");
+    rateGrid->addWidget(m_rateNameLabels[4], row, 0);
     m_daxRateLabel = makeDim();
     rateGrid->addWidget(m_daxRateLabel, row++, 1);
 
@@ -1205,26 +1219,32 @@ NetworkDiagnosticsDialog::NetworkDiagnosticsDialog(RadioModel* model,
     addDiagnosticsPanelContent(dropGroup, dropGrid);
 
     row = 0;
-    dropGrid->addWidget(makeNote(
+    m_dropNoteLabel = makeNote(
         "Inferred packet loss from missing VITA sequence numbers. Zero loss here does "
-        "not rule out jitter or late bursts."), row++, 0, 1, 2);
-    dropGrid->addWidget(new QLabel("Audio:"), row, 0);
+        "not rule out jitter or late bursts.");
+    dropGrid->addWidget(m_dropNoteLabel, row++, 0, 1, 2);
+    m_dropNameLabels[0] = new QLabel("Audio:");
+    dropGrid->addWidget(m_dropNameLabels[0], row, 0);
     m_audioDropLabel = makeDim();
     dropGrid->addWidget(m_audioDropLabel, row++, 1);
 
-    dropGrid->addWidget(new QLabel("FFT:"), row, 0);
+    m_dropNameLabels[1] = new QLabel("FFT:");
+    dropGrid->addWidget(m_dropNameLabels[1], row, 0);
     m_fftDropLabel = makeDim();
     dropGrid->addWidget(m_fftDropLabel, row++, 1);
 
-    dropGrid->addWidget(new QLabel("Waterfall:"), row, 0);
+    m_dropNameLabels[2] = new QLabel("Waterfall:");
+    dropGrid->addWidget(m_dropNameLabels[2], row, 0);
     m_wfDropLabel = makeDim();
     dropGrid->addWidget(m_wfDropLabel, row++, 1);
 
-    dropGrid->addWidget(new QLabel("Meters:"), row, 0);
+    m_dropNameLabels[3] = new QLabel("Meters:");
+    dropGrid->addWidget(m_dropNameLabels[3], row, 0);
     m_meterDropLabel = makeDim();
     dropGrid->addWidget(m_meterDropLabel, row++, 1);
 
-    dropGrid->addWidget(new QLabel("DAX:"), row, 0);
+    m_dropNameLabels[4] = new QLabel("DAX:");
+    dropGrid->addWidget(m_dropNameLabels[4], row, 0);
     m_daxDropLabel = makeDim();
     dropGrid->addWidget(m_daxDropLabel, row++, 1);
 
@@ -1246,10 +1266,10 @@ NetworkDiagnosticsDialog::NetworkDiagnosticsDialog(RadioModel* model,
     addDiagnosticsPanelContent(audioGroup, audioGrid);
 
     row = 0;
-    audioGrid->addWidget(makeNote(
+    m_audioNoteLabel = makeNote(
         "Radio-to-PC speaker audio health. The stream rate should stay near 24 kHz while audio is playing. "
-        "The Audio Health page shows per-stream rows and timing trends."),
-        row++, 0, 1, 2);
+        "The Audio Health page shows per-stream rows and timing trends.");
+    audioGrid->addWidget(m_audioNoteLabel, row++, 0, 1, 2);
 
     audioGrid->addWidget(new QLabel("Health:"), row, 0);
     m_audioStreamHealthLabel = makeVal();
@@ -1300,38 +1320,86 @@ NetworkDiagnosticsDialog::NetworkDiagnosticsDialog(RadioModel* model,
         "The radio normally sends one mixed PC speaker stream. Use the Audio Health page for per-stream timing rows.");
     audioGrid->addWidget(m_audioStreamsDetailLabel, row++, 1);
 
-    audioGrid->addWidget(new QLabel("RX Buffer Now:"), row, 0);
+    m_audioBufferNameLabel = new QLabel("RX Buffer Now:");
+    audioGrid->addWidget(m_audioBufferNameLabel, row, 0);
     m_audioBufferLabel = makeVal();
     audioGrid->addWidget(m_audioBufferLabel, row++, 1);
 
-    audioGrid->addWidget(new QLabel("RX Buffer Peak:"), row, 0);
+    m_audioBufferPeakNameLabel = new QLabel("RX Buffer Peak:");
+    audioGrid->addWidget(m_audioBufferPeakNameLabel, row, 0);
     m_audioBufferPeakLabel = makeVal();
     audioGrid->addWidget(m_audioBufferPeakLabel, row++, 1);
 
-    audioGrid->addWidget(new QLabel("Playback Underruns:"), row, 0);
+    m_audioUnderrunNameLabel = new QLabel("Playback Underruns:");
+    audioGrid->addWidget(m_audioUnderrunNameLabel, row, 0);
     m_audioUnderrunLabel = makeVal();
     audioGrid->addWidget(m_audioUnderrunLabel, row++, 1);
 
-    audioGrid->addWidget(new QLabel("Underruns (last sec):"), row, 0);
+    m_audioUnderrunRateNameLabel = new QLabel("Underruns (last sec):");
+    audioGrid->addWidget(m_audioUnderrunRateNameLabel, row, 0);
     m_audioUnderrunRateLabel = makeVal();
     audioGrid->addWidget(m_audioUnderrunRateLabel, row++, 1);
 
-    audioGrid->addWidget(new QLabel("Audio Arrival Gap:"), row, 0);
+    m_audioPacketGapNameLabel = new QLabel("Audio Arrival Gap:");
+    audioGrid->addWidget(m_audioPacketGapNameLabel, row, 0);
     m_audioPacketGapLabel = makeVal();
     audioGrid->addWidget(m_audioPacketGapLabel, row++, 1);
 
-    audioGrid->addWidget(new QLabel("Max Arrival Gap:"), row, 0);
+    m_audioPacketGapMaxNameLabel = new QLabel("Max Arrival Gap:");
+    audioGrid->addWidget(m_audioPacketGapMaxNameLabel, row, 0);
     m_audioPacketGapMaxLabel = makeVal();
     audioGrid->addWidget(m_audioPacketGapMaxLabel, row++, 1);
 
-    audioGrid->addWidget(new QLabel("Network Jitter:"), row, 0);
+    m_audioJitterNameLabel = new QLabel("Network Jitter:");
+    audioGrid->addWidget(m_audioJitterNameLabel, row, 0);
     m_audioJitterLabel = makeVal();
     audioGrid->addWidget(m_audioJitterLabel, row++, 1);
+
+    // ── Transmit group (non-Flex backends) ─────────────────────────────────
+    auto* txGroup = makeDiagnosticsPanel("Transmit");
+    m_txPathGroup = txGroup;
+    auto* txGrid = new QGridLayout;
+    txGrid->setContentsMargins(0, 0, 0, 0);
+    txGrid->setColumnStretch(1, 1);
+    txGrid->setColumnStretch(3, 1);
+    txGrid->setVerticalSpacing(2);
+    txGrid->setHorizontalSpacing(12);
+    addDiagnosticsPanelContent(txGroup, txGrid);
+    row = 0;
+    txGrid->addWidget(makeNote(
+        "TX IQ as this application puts it on the wire, counted in the transmit pacer. "
+        "Silence-padded packets went out empty because TX audio had not arrived in time "
+        "(a few at each key-down are normal; a steady count is a TX audio dropout). "
+        "Late restarts: the pacer fell more than one packet behind and restarted its schedule."),
+        row++, 0, 1, 4);
+    m_txPathStateLabel = makeVal();
+    m_txPathRateLabel = makeVal();
+    m_txPathPacketsLabel = makeVal();
+    m_txPathSilenceLabel = makeVal();
+    m_txPathLateLabel = makeVal();
+    m_txPathWorstLateLabel = makeVal();
+    m_txPathFailLabel = makeVal();
+    txGrid->addWidget(new QLabel("State:"), row, 0);
+    txGrid->addWidget(m_txPathStateLabel, row, 1);
+    txGrid->addWidget(new QLabel("Silence Padded:"), row, 2);
+    txGrid->addWidget(m_txPathSilenceLabel, row++, 3);
+    txGrid->addWidget(new QLabel("Packet Rate:"), row, 0);
+    txGrid->addWidget(m_txPathRateLabel, row, 1);
+    txGrid->addWidget(new QLabel("Late Restarts:"), row, 2);
+    txGrid->addWidget(m_txPathLateLabel, row++, 3);
+    txGrid->addWidget(new QLabel("Packets Sent:"), row, 0);
+    txGrid->addWidget(m_txPathPacketsLabel, row, 1);
+    txGrid->addWidget(new QLabel("Worst Send Lateness:"), row, 2);
+    txGrid->addWidget(m_txPathWorstLateLabel, row++, 3);
+    txGrid->addWidget(new QLabel("Send Failures:"), row, 0);
+    txGrid->addWidget(m_txPathFailLabel, row++, 1);
+    txGroup->setVisible(false);
 
     contentLayout->addWidget(statusGroup, 0, 0);
     contentLayout->addWidget(rateGroup, 0, 1);
     contentLayout->addWidget(dropGroup, 1, 0);
     contentLayout->addWidget(audioGroup, 1, 1);
+    contentLayout->addWidget(txGroup, 3, 0, 1, 2);   // row 2 is the throttle section
 
     // ── Adaptive Throttle subsection ─────────────────────────────────────
     m_throttleSection = makeDiagnosticsPanel("Adaptive Frame-Rate Throttle");
@@ -1413,6 +1481,7 @@ NetworkDiagnosticsDialog::NetworkDiagnosticsDialog(RadioModel* model,
             "PC speaker audio is normally one radio-mixed stream. If more than one transport stream appears, "
             "each row below is shown separately; slice letters list the unmuted slices feeding the speaker mix.",
             audioPage);
+        m_audioPageNote = audioNote;
         audioNote->setWordWrap(true);
         AetherSDR::ThemeManager::instance().applyStyleSheet(
             audioNote, "QLabel { color: {{color.text.secondary}}; font-size: 11px; }");
@@ -2871,6 +2940,33 @@ void NetworkDiagnosticsHistory::sampleNow()
             sample.audioLastPacketAgeMs = 0;
         }
     }
+
+    // A non-Flex backend has no network audio stream: its receive audio is
+    // produced locally and handed to AudioEngine. The Flex fields above are
+    // then all empty, and rxBufferUnderrunCount() counts every 1 ms fallback
+    // tick that finds the already-drained intermediate buffer empty (by
+    // design on the arrival-driven paths). Describe what the speaker actually
+    // gets instead: frames fed per second, and output-ring starvations.
+    if (m_audio && m_model->hasLocalRxAudio()) {
+        const AudioEngine::RxPlayoutStats p = m_audio->rxPlayoutStats();
+        sample.audioStreamCount = p.fedFrames > 0 ? 1 : 0;
+        sample.audioFeedRateHz = p.fedRateHz;
+        sample.audioFeedDeficitMs = 0.0;
+        sample.audioLatePackets = 0;
+        sample.audioLatePacketsPerSecond = 0.0;
+        sample.audioPacketClassCode = 0;
+        sample.audioLastPacketAgeMs = p.lastFedMs >= 0
+            ? std::max<qint64>(0, nowMs - p.lastFedMs) : 0;
+        // A datagram lost on the wire is a hole in the demodulated audio.
+        sample.audioPacketGaps = m_model->packetLossWindowDrops();
+        sample.audioBufferMs = p.queuedMs >= 0 ? static_cast<double>(p.queuedMs) : 0.0;
+        sample.underrunsPerSecond = p.starvationsPerSecond;
+        // The mic/TX audio chain runs whether or not the radio is keyed, so
+        // plot its rate only while transmitting: the line then marks the
+        // key-down and shows whether TX audio kept up during it.
+        sample.txAudioRateHz = m_model->linkTx().keyed ? m_model->txAudioFeed().rateHz : 0.0;
+        sample.txSilencePaddedPerSecond = m_model->linkTx().silencePaddedPerSecond;
+    }
     sample.adaptiveFpsCap = m_currentFpsCap;
 
     const DigitalVoiceWaveformHistoryReading waveformReading =
@@ -3300,8 +3396,15 @@ void NetworkDiagnosticsDialog::refresh()
     // are real on both and are left alone.
     const bool perStream = m_model->hasStreamCategoryStats();
     const QString notApplicable = QStringLiteral("n/a");
+    const QList<IRadioBackend::LinkStream> linkStreams = m_model->linkStreams();
+    const bool backendStreams = !perStream && !linkStreams.isEmpty();
+    const bool localAudio = m_model->hasLocalRxAudio();
+    applyTransportCaptions(backendStreams, localAudio);
+    updateTransmitPanel();
+    if (backendStreams)
+        updateBackendStreamRows(linkStreams);
 
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 4 && !backendStreams; ++i) {
         if (!perStream) {
             rateLabels[i]->setText(notApplicable);
             dropLabels[i]->setText(notApplicable);
@@ -3323,7 +3426,9 @@ void NetworkDiagnosticsDialog::refresh()
     }
 
     // DAX traffic
-    if (!perStream) {
+    if (backendStreams) {
+        // updateBackendStreamRows() owns the fifth row.
+    } else if (!perStream) {
         m_daxRateLabel->setText(notApplicable);
         m_daxDropLabel->setText(notApplicable);
     } else {
@@ -3391,7 +3496,63 @@ void NetworkDiagnosticsDialog::refresh()
         m_audioStreamHealthLabel->setStyleSheet(audioHealthStyle(audioHealth.state));
         m_audioStreamsDetailLabel->setText(formatAudioSupportDetails(sample.audioStreamCount,
                                                                      sliceLabels));
-        updateAudioStreamTable(m_audioStreamsTable, m_model, audioStreams);
+        if (localAudio) {
+            updateLocalAudioTable(sample);
+        } else {
+            if (m_audioTableLocal && m_audioStreamsTable) {
+                m_audioTableLocal = false;
+                m_audioStreamsTable->setHorizontalHeaderLabels({
+                    "Stream", "Source", "Format", "Rate", "Slow Delivery",
+                    "Late", "Packet Gaps", "Worst Gap", "Last Packet"
+                });
+                if (m_audioPageNote) {
+                    m_audioPageNote->setText(QStringLiteral(
+                        "PC speaker audio is normally one radio-mixed stream. If more than one transport stream appears, "
+                        "each row below is shown separately; slice letters list the unmuted slices feeding the speaker mix."));
+                }
+            }
+            updateAudioStreamTable(m_audioStreamsTable, m_model, audioStreams);
+        }
+
+        if (localAudio) {
+            const AudioEngine::RxPlayoutStats p = m_audio->rxPlayoutStats();
+            static const QString kNotMeasuredOnOutput = QStringLiteral("not measured on this output");
+            if (p.portAudio && p.queuedMs >= 0) {
+                m_audioBufferLabel->setText(QStringLiteral("%1 ms").arg(p.queuedMs));
+                m_audioBufferPeakLabel->setText(p.targetMs >= 0
+                    ? QStringLiteral("%1 ms").arg(p.targetMs) : kNotMeasuredOnOutput);
+                m_overviewAudioValue->setText(QStringLiteral("%1 ms").arg(p.queuedMs));
+                m_audioUnderrunLabel->setText(QString::number(p.starvations));
+                m_audioUnderrunRateLabel->setText(QString::number(p.starvationsPerSecond, 'f', 0));
+            } else {
+                // Qt's audio sink exposes no starvation counter, and its
+                // internal buffer is not ours to read.
+                m_audioBufferLabel->setText(kNotMeasuredOnOutput);
+                m_audioBufferPeakLabel->setText(kNotMeasuredOnOutput);
+                m_overviewAudioValue->setText(notApplicable);
+                m_audioUnderrunLabel->setText(kNotMeasuredOnOutput);
+                m_audioUnderrunRateLabel->setText(kNotMeasuredOnOutput);
+            }
+            if (m_model->linkRxPaused()) {
+                // RX is handed to TX: the gap window measures the handover.
+                const QString paused = QStringLiteral("paused (TX)");
+                m_audioPacketGapLabel->setText(paused);
+                m_audioPacketGapMaxLabel->setText(paused);
+                m_audioJitterLabel->setText(paused);
+            }
+            m_audioStreamLabel->setText(sample.audioStreamCount > 0
+                ? QStringLiteral("Demodulated here from IQ, %1").arg(formatSliceMix(sliceLabels))
+                : QStringLiteral("Waiting for RX audio"));
+            m_audioStreamsDetailLabel->setText(
+                p.portAudio
+                    ? QStringLiteral("Receive audio is demodulated in this application from the radio's IQ "
+                                     "and written straight to the PortAudio output ring, so there is no "
+                                     "network audio stream. Starvations count output callbacks that found "
+                                     "too little audio in the ring; arrival gaps are IQ delivery gaps.")
+                    : QStringLiteral("Receive audio is demodulated in this application from the radio's IQ "
+                                     "and played through Qt audio, which reports no starvation count. "
+                                     "Select a PortAudio output to measure it; arrival gaps are IQ delivery gaps."));
+        }
     } else {
         m_audioBufferLabel->setText("Unavailable");
         m_audioBufferPeakLabel->setText("Unavailable");
@@ -3638,18 +3799,50 @@ void NetworkDiagnosticsDialog::updateCharts()
         lossSeries.push_back(buildSeriesWithUnit("Meters", QColor("#56ccf2"), "%", [](const NetworkDiagnosticsSample& s) { return s.meterLossPct; }));
         lossSeries.push_back(buildSeriesWithUnit("DAX", QColor("#bdbdbd"), "%", [](const NetworkDiagnosticsSample& s) { return s.daxLossPct; }));
     }
-    QVector<TimeSeriesGraphWidget::Series> audioBufferSeries{
-        buildSeriesWithUnit("Buffer", QColor("#00b4d8"), " ms", [](const NetworkDiagnosticsSample& s) { return s.audioBufferMs; }),
-        buildSeriesWithUnit("Slow delivery", QColor("#f2c94c"), " ms", [](const NetworkDiagnosticsSample& s) { return s.audioFeedDeficitMs; }),
-        buildSeriesWithUnit("Playback underruns", QColor("#eb5757"), "/s", [](const NetworkDiagnosticsSample& s) { return s.underrunsPerSecond; }),
-        buildSeriesWithUnit("Late arrivals", QColor("#bb6bd9"), "/s", [](const NetworkDiagnosticsSample& s) { return s.audioLatePacketsPerSecond; })
-    };
+    // A non-Flex backend demodulates and modulates here: its "buffer" is the
+    // output ring, its underruns are ring starvations, there are no late audio
+    // packets, and TX audio flows through this app too, so it gets a line.
+    const bool localAudioCharts = m_model->hasLocalRxAudio();
+    QVector<TimeSeriesGraphWidget::Series> audioBufferSeries;
+    if (localAudioCharts) {
+        audioBufferSeries = {
+            buildSeriesWithUnit("Output ring", QColor("#00b4d8"), " ms", [](const NetworkDiagnosticsSample& s) { return s.audioBufferMs; }),
+            buildSeriesWithUnit("Ring starvations", QColor("#eb5757"), "/s", [](const NetworkDiagnosticsSample& s) { return s.underrunsPerSecond; }),
+            buildSeriesWithUnit("TX silence sent", QColor("#f2c94c"), "/s", [](const NetworkDiagnosticsSample& s) { return s.txSilencePaddedPerSecond; })
+        };
+    } else {
+        audioBufferSeries = {
+            buildSeriesWithUnit("Buffer", QColor("#00b4d8"), " ms", [](const NetworkDiagnosticsSample& s) { return s.audioBufferMs; }),
+            buildSeriesWithUnit("Slow delivery", QColor("#f2c94c"), " ms", [](const NetworkDiagnosticsSample& s) { return s.audioFeedDeficitMs; }),
+            buildSeriesWithUnit("Playback underruns", QColor("#eb5757"), "/s", [](const NetworkDiagnosticsSample& s) { return s.underrunsPerSecond; }),
+            buildSeriesWithUnit("Late arrivals", QColor("#bb6bd9"), "/s", [](const NetworkDiagnosticsSample& s) { return s.audioLatePacketsPerSecond; })
+        };
+    }
     QVector<TimeSeriesGraphWidget::Series> audioFeedSeries{
-        buildSeriesWithUnit("Avg stream rate", QColor("#6fcf97"), " Hz", [](const NetworkDiagnosticsSample& s) { return s.audioFeedRateHz; }),
+        buildSeriesWithUnit(localAudioCharts ? "RX audio rate" : "Avg stream rate", QColor("#6fcf97"), " Hz",
+                            [](const NetworkDiagnosticsSample& s) { return s.audioFeedRateHz; }),
         buildSeriesWithUnit("Target", QColor("#8aa8c0"), " Hz", [](const NetworkDiagnosticsSample&) {
             return static_cast<double>(AudioEngine::DEFAULT_SAMPLE_RATE);
         })
     };
+    if (localAudioCharts) {
+        audioFeedSeries.push_back(buildSeriesWithUnit("TX audio (keyed)", QColor("#f2994a"), " Hz",
+            [](const NetworkDiagnosticsSample& s) { return s.txAudioRateHz; }));
+    }
+    if (m_audioFeedGraph) {
+        m_audioFeedGraph->setTitle(localAudioCharts ? QStringLiteral("RX and TX Audio Rate vs Target")
+                                                    : QStringLiteral("RX Audio Stream Rate vs Target"));
+    }
+    if (m_audioGraph) {
+        m_audioGraph->setTitle(localAudioCharts ? QStringLiteral("RX Output Ring and TX Silence")
+                                                : QStringLiteral("RX Audio Buffer and Timing"));
+        m_audioGraph->setPrimaryAxisSeries(localAudioCharts ? QStringLiteral("Output ring")
+                                                            : QStringLiteral("Buffer"));
+    }
+    if (m_overviewAudioGraph) {
+        m_overviewAudioGraph->setPrimaryAxisSeries(localAudioCharts ? QStringLiteral("Output ring")
+                                                                    : QStringLiteral("Buffer"));
+    }
     QVector<TimeSeriesGraphWidget::Series> waveformRateSeries{
         buildWaveformSeries(
             "Actual RX",
@@ -3775,6 +3968,231 @@ void NetworkDiagnosticsDialog::updateCharts()
     if (m_digitalVoiceWaveformErrorGraph) {
         m_digitalVoiceWaveformErrorGraph->setSeries(waveformErrorSeries, rangeSeconds);
     }
+}
+
+void NetworkDiagnosticsDialog::applyTransportCaptions(bool backendStreams, bool localAudio)
+{
+    static const char* const kFlexNames[5] = {"Audio:", "FFT:", "Waterfall:", "Meters:", "DAX:"};
+    if (!backendStreams) {
+        QLabel* rateVals[5] = {m_audioRateLabel, m_fftRateLabel, m_wfRateLabel, m_meterRateLabel, m_daxRateLabel};
+        QLabel* dropVals[5] = {m_audioDropLabel, m_fftDropLabel, m_wfDropLabel, m_meterDropLabel, m_daxDropLabel};
+        for (int i = 0; i < 5; ++i) {
+            m_rateNameLabels[i]->setText(QString::fromLatin1(kFlexNames[i]));
+            m_dropNameLabels[i]->setText(QString::fromLatin1(kFlexNames[i]));
+            m_rateNameLabels[i]->setVisible(true);
+            m_dropNameLabels[i]->setVisible(true);
+            rateVals[i]->setVisible(true);
+            dropVals[i]->setVisible(true);
+        }
+        m_rateNoteLabel->setText(QStringLiteral(
+            "Current receive/transmit bitrates by stream type. Large swings can indicate "
+            "bursty delivery even when no packets are lost."));
+        m_dropNoteLabel->setText(QStringLiteral(
+            "Inferred packet loss from missing VITA sequence numbers. Zero loss here does "
+            "not rule out jitter or late bursts."));
+    } else {
+        m_rateNoteLabel->setText(QStringLiteral(
+            "Bitrate of each stream the radio sends. Spectrum, waterfall, meters and audio "
+            "are computed in this application from the IQ, so they do not cross the network."));
+        m_dropNoteLabel->setText(QStringLiteral(
+            "Loss inferred from gaps in each stream's sequence numbers. n/a: the stream "
+            "carries no sequence number, so its loss cannot be measured."));
+    }
+
+    if (localAudio) {
+        m_audioNoteLabel->setText(QStringLiteral(
+            "Receive audio as the speaker gets it. Audio is demodulated here from IQ, so the "
+            "stream rate is what the receive DSP delivers: it should stay near 24 kHz."));
+        m_audioBufferNameLabel->setText(QStringLiteral("Output Ring Now:"));
+        m_audioBufferPeakNameLabel->setText(QStringLiteral("Ring Target:"));
+        m_audioUnderrunNameLabel->setText(QStringLiteral("Ring Starvations:"));
+        m_audioUnderrunRateNameLabel->setText(QStringLiteral("Starvations (last sec):"));
+        m_audioPacketGapNameLabel->setText(QStringLiteral("IQ Arrival Gap:"));
+        m_audioPacketGapMaxNameLabel->setText(QStringLiteral("Max IQ Arrival Gap:"));
+        m_audioJitterNameLabel->setText(QStringLiteral("IQ Delivery Jitter:"));
+    } else {
+        m_audioNoteLabel->setText(QStringLiteral(
+            "Radio-to-PC speaker audio health. The stream rate should stay near 24 kHz while audio is playing. "
+            "The Audio Health page shows per-stream rows and timing trends."));
+        m_audioBufferNameLabel->setText(QStringLiteral("RX Buffer Now:"));
+        m_audioBufferPeakNameLabel->setText(QStringLiteral("RX Buffer Peak:"));
+        m_audioUnderrunNameLabel->setText(QStringLiteral("Playback Underruns:"));
+        m_audioUnderrunRateNameLabel->setText(QStringLiteral("Underruns (last sec):"));
+        m_audioPacketGapNameLabel->setText(QStringLiteral("Audio Arrival Gap:"));
+        m_audioPacketGapMaxNameLabel->setText(QStringLiteral("Max Arrival Gap:"));
+        m_audioJitterNameLabel->setText(QStringLiteral("Network Jitter:"));
+    }
+}
+
+void NetworkDiagnosticsDialog::updateBackendStreamRows(const QList<IRadioBackend::LinkStream>& streams)
+{
+    QLabel* rateVals[5] = {m_audioRateLabel, m_fftRateLabel, m_wfRateLabel, m_meterRateLabel, m_daxRateLabel};
+    QLabel* dropVals[5] = {m_audioDropLabel, m_fftDropLabel, m_wfDropLabel, m_meterDropLabel, m_daxDropLabel};
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    for (int i = 0; i < 5; ++i) {
+        const bool used = i < streams.size();
+        m_rateNameLabels[i]->setVisible(used);
+        m_dropNameLabels[i]->setVisible(used);
+        rateVals[i]->setVisible(used);
+        dropVals[i]->setVisible(used);
+        if (!used)
+            continue;
+        const IRadioBackend::LinkStream& st = streams.at(i);
+        const QString caption = st.name + QLatin1Char(':');
+        m_rateNameLabels[i]->setText(caption);
+        m_dropNameLabels[i]->setText(caption);
+
+        // Bytes only advance on a backend tick, so the interval between two
+        // changes is the measurement window; differencing against this
+        // dialog's own refresh would alias between 0 and twice the rate.
+        LinkStreamRate& r = m_linkStreamRates[st.name];
+        if (r.changedMs == 0 || st.bytes < r.bytes) {
+            r = LinkStreamRate{st.bytes, nowMs, 0.0};
+        } else if (st.bytes != r.bytes) {
+            const qint64 dtMs = nowMs - r.changedMs;
+            if (dtMs > 0)
+                r.kbps = static_cast<double>(st.bytes - r.bytes) * 8.0 / static_cast<double>(dtMs);
+            r.bytes = st.bytes;
+            r.changedMs = nowMs;
+        } else if (nowMs - r.changedMs > 3000) {
+            r.kbps = 0.0;
+        }
+        rateVals[i]->setText(QStringLiteral("%1 kbps").arg(static_cast<int>(r.kbps)));
+
+        if (st.lost < 0) {
+            dropVals[i]->setText(QStringLiteral("n/a (not sequenced)"));
+        } else {
+            const double expected = static_cast<double>(st.packets) + static_cast<double>(st.lost);
+            const double pct = expected > 0.0 ? 100.0 * static_cast<double>(st.lost) / expected : 0.0;
+            dropVals[i]->setText(QStringLiteral("%1 / %2 lost (%3%)")
+                                     .arg(st.lost)
+                                     .arg(static_cast<qint64>(expected))
+                                     .arg(pct, 0, 'f', 2));
+        }
+    }
+}
+
+void NetworkDiagnosticsDialog::updateTransmitPanel()
+{
+    const IRadioBackend::LinkStats::TxPath tx = m_model->linkTx();
+    m_txPathGroup->setVisible(tx.measured);
+    if (!tx.measured)
+        return;
+    m_txPathStateLabel->setText(tx.keyed ? QStringLiteral("Transmitting")
+                                     : QStringLiteral("Receiving (not keyed)"));
+    m_txPathRateLabel->setText(tx.keyed
+        ? QStringLiteral("%1 / %2 per s").arg(tx.packetsPerSecond, 0, 'f', 1)
+                                          .arg(tx.nominalPacketsPerSecond, 0, 'f', 1)
+        : QStringLiteral("idle (nominal %1 per s)").arg(tx.nominalPacketsPerSecond, 0, 'f', 1));
+    m_txPathPacketsLabel->setText(QString::number(tx.packets));
+    m_txPathSilenceLabel->setText(QStringLiteral("%1 (%2 per s)")
+                                  .arg(tx.silencePadded)
+                                  .arg(tx.silencePaddedPerSecond, 0, 'f', 0));
+    m_txPathLateLabel->setText(QStringLiteral("%1 (%2 per s)")
+                               .arg(tx.lateResyncs)
+                               .arg(tx.lateResyncsPerSecond, 0, 'f', 0));
+    m_txPathWorstLateLabel->setText(tx.worstLateUs < 0
+        ? QStringLiteral("nothing sent this second")
+        : (tx.worstLateUs < 1000 ? QStringLiteral("%1 µs").arg(tx.worstLateUs)
+                                 : QStringLiteral("%1 ms").arg(tx.worstLateUs / 1000.0, 0, 'f', 1)));
+    m_txPathFailLabel->setText(QString::number(tx.sendFailures));
+}
+
+void NetworkDiagnosticsDialog::updateLocalAudioTable(const NetworkDiagnosticsSample& sample)
+{
+    QTableWidget* table = m_audioStreamsTable;
+    if (!table || !m_audio)
+        return;
+    if (!m_audioTableLocal) {
+        m_audioTableLocal = true;
+        table->setWordWrap(false);
+        table->setHorizontalHeaderLabels({
+            "Stream", "Source", "Format", "Rate", "Ring Starved",
+            "Silence Sent", "IQ Lost (10 s)", "Worst Gap", "Last Block"
+        });
+        if (m_audioPageNote) {
+            m_audioPageNote->setText(QStringLiteral(
+                "This radio sends IQ, not audio: receive audio is demodulated in this application "
+                "and transmit audio is modulated here into TX IQ. RX speaker: what the receive DSP "
+                "feeds the output (about 24 kHz while playing; it stops while keyed on radios that "
+                "hand their stream to TX). TX audio: microphone/PC audio into the TX modulator."));
+        }
+    }
+
+    auto makeItem = [](const QString& text, const QColor& color = QColor("#c2ccdb")) {
+        auto* item = new QTableWidgetItem(text);
+        item->setForeground(color);
+        return item;
+    };
+    auto makeNumber = [&](const QString& text, bool warning = false) {
+        auto* item = makeItem(text, warning ? QColor("#e8b977") : QColor("#c2ccdb"));
+        item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        return item;
+    };
+    const QColor dim("#6e7a8d");
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    auto ago = [nowMs](qint64 thenMs) {
+        return thenMs < 0 ? QStringLiteral("none yet")
+                          : QStringLiteral("%1 ms ago").arg(std::max<qint64>(0, nowMs - thenMs));
+    };
+
+    table->setRowCount(2);
+    table->clearContents();
+
+    // RX speaker
+    const AudioEngine::RxPlayoutStats p = m_audio->rxPlayoutStats();
+    const qint64 rxAge = p.lastFedMs < 0 ? -1 : nowMs - p.lastFedMs;
+    table->setItem(0, 0, makeItem(QStringLiteral("RX speaker")));
+    const IRadioBackend::LinkStats::TxPath tx = m_model->linkTx();
+    const QStringList slices = audibleSliceLabels(m_model);
+    table->setItem(0, 1, makeItem(slices.isEmpty()
+        ? QStringLiteral("Local demod, all slices muted")
+        : QStringLiteral("Local demod, slice %1").arg(slices.join(QStringLiteral(", ")))));
+    table->setItem(0, 2, makeItem(QStringLiteral("f32 stereo 24k")));
+    table->setItem(0, 3, (tx.keyed && p.fedRateHz <= 0.0)
+        ? makeItem(QStringLiteral("paused (TX)"), dim)
+        : makeNumber(formatFeedRate(p.fedRateHz),
+                     p.fedRateHz > 0.0 && p.fedRateHz < AudioEngine::DEFAULT_SAMPLE_RATE * 0.95));
+    table->setItem(0, 4, p.portAudio
+        ? makeNumber(QStringLiteral("%1/s (%2)").arg(p.starvationsPerSecond, 0, 'f', 0).arg(p.starvations),
+                     p.starvationsPerSecond > 0.0)
+        : makeItem(QStringLiteral("n/a (Qt audio)"), dim));
+    table->setItem(0, 5, makeItem(QStringLiteral("--"), dim));
+    const int iqLost = m_model->packetLossWindowDrops();
+    table->setItem(0, 6, makeNumber(QString::number(iqLost), iqLost > 0));
+    table->setItem(0, 7, m_model->linkRxPaused()
+        ? makeItem(QStringLiteral("paused (TX)"), dim)
+        : (m_model->hasLinkTiming()
+               ? makeNumber(QStringLiteral("%1 ms IQ").arg(m_model->audioPacketGapMaxMs()))
+               : makeItem(QStringLiteral("--"), dim)));
+    table->setItem(0, 8, makeNumber(ago(p.lastFedMs), rxAge > 1000 && !tx.keyed));
+
+    // TX audio
+    const RadioModel::TxAudioFeed feed = m_model->txAudioFeed();
+    table->setItem(1, 0, makeItem(QStringLiteral("TX audio")));
+    table->setItem(1, 1, makeItem(tx.keyed ? QStringLiteral("Mic → modulator, TRANSMITTING")
+                                           : QStringLiteral("Mic → modulator, not keyed"),
+                                  tx.keyed ? QColor("#f2994a") : dim));
+    table->setItem(1, 2, makeItem(QStringLiteral("i16 stereo 24k → IQ")));
+    table->setItem(1, 3, makeNumber(feed.rateHz > 0.0 ? formatFeedRate(feed.rateHz)
+                                                       : QStringLiteral("idle"),
+                                    tx.keyed && feed.rateHz < AudioEngine::DEFAULT_SAMPLE_RATE * 0.95));
+    table->setItem(1, 4, makeItem(QStringLiteral("--"), dim));
+    table->setItem(1, 5, tx.measured
+        ? makeNumber(QStringLiteral("%1/s (%2)").arg(tx.silencePaddedPerSecond, 0, 'f', 0)
+                                                .arg(tx.silencePadded),
+                     tx.keyed && tx.silencePaddedPerSecond > 0.0)
+        : makeItem(QStringLiteral("not measured"), dim));
+    table->setItem(1, 6, makeItem(QStringLiteral("--"), dim));
+    table->setItem(1, 7, (tx.measured && tx.worstLateUs >= 0)
+        ? makeNumber(tx.worstLateUs < 1000
+                         ? QStringLiteral("%1 µs send").arg(tx.worstLateUs)
+                         : QStringLiteral("%1 ms send").arg(tx.worstLateUs / 1000.0, 0, 'f', 1),
+                     tx.worstLateUs >= 2000)
+        : makeItem(QStringLiteral("--"), dim));
+    table->setItem(1, 8, makeNumber(ago(feed.lastMs)));
+    table->resizeRowsToContents();
+    Q_UNUSED(sample);
 }
 
 } // namespace AetherSDR

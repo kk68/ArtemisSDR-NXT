@@ -2,10 +2,12 @@
 
 #include "PersistentDialog.h"
 #include "core/PanadapterStream.h"
+#include "core/backends/IRadioBackend.h"
 #include "models/DigitalVoiceWaveformHistory.h"
 
 #include <QComboBox>
 #include <QFile>
+#include <QHash>
 #include <QHeaderView>
 #include <QLabel>
 #include <QObject>
@@ -57,6 +59,9 @@ struct NetworkDiagnosticsSample {
     qint64 audioLastPacketAgeMs{0};
     quint16 audioPacketClassCode{0};
     int audioStreamCount{0};
+    // Non-Flex backends: TX audio into the backend and TX IQ sent as silence.
+    double txAudioRateHz{0.0};
+    double txSilencePaddedPerSecond{0.0};
     int  adaptiveFpsCap{0};      // 0 = throttle inactive
     bool digitalVoiceWaveformValid{false};
     bool digitalVoiceRxValid{false};
@@ -210,6 +215,42 @@ private:
     QLabel* m_audioLateGapLabel;
     QLabel* m_audioStreamHealthLabel;
     QLabel* m_audioStreamsDetailLabel;
+
+    // Row captions that change with the transport. On Flex they read the
+    // VITA-49 categories (Audio/FFT/Waterfall/Meters/DAX); on a backend that
+    // reports its own streams they read those (RX1 IQ, Telemetry, DDC2 IQ...),
+    // and the audio rows describe local playout instead of network audio.
+    QLabel* m_rateNameLabels[5]{};
+    QLabel* m_dropNameLabels[5]{};
+    QLabel* m_rateNoteLabel{nullptr};
+    QLabel* m_dropNoteLabel{nullptr};
+    QLabel* m_audioNoteLabel{nullptr};
+    QLabel* m_audioBufferNameLabel{nullptr};
+    QLabel* m_audioBufferPeakNameLabel{nullptr};
+    QLabel* m_audioUnderrunNameLabel{nullptr};
+    QLabel* m_audioUnderrunRateNameLabel{nullptr};
+    QLabel* m_audioPacketGapNameLabel{nullptr};
+    QLabel* m_audioPacketGapMaxNameLabel{nullptr};
+    QLabel* m_audioJitterNameLabel{nullptr};
+    // Per-stream rate from successive backend ticks (bytes only change on a
+    // tick, so the interval between changes is the measurement window).
+    struct LinkStreamRate { qint64 bytes = 0; qint64 changedMs = 0; double kbps = 0.0; };
+    QHash<QString, LinkStreamRate> m_linkStreamRates;
+    void applyTransportCaptions(bool backendStreams, bool localAudio);
+    void updateTransmitPanel();
+    void updateLocalAudioTable(const NetworkDiagnosticsSample& sample);
+    QLabel* m_audioPageNote{nullptr};
+    bool m_audioTableLocal{false};
+    // Transmit panel (non-Flex backends that count their TX pacer).
+    QWidget* m_txPathGroup{nullptr};
+    QLabel* m_txPathStateLabel{nullptr};
+    QLabel* m_txPathRateLabel{nullptr};
+    QLabel* m_txPathPacketsLabel{nullptr};
+    QLabel* m_txPathSilenceLabel{nullptr};
+    QLabel* m_txPathLateLabel{nullptr};
+    QLabel* m_txPathWorstLateLabel{nullptr};
+    QLabel* m_txPathFailLabel{nullptr};
+    void updateBackendStreamRows(const QList<IRadioBackend::LinkStream>& streams);
     QLabel* m_overviewStatusValue{nullptr};
     QLabel* m_overviewLatencyValue{nullptr};
     QLabel* m_overviewLossValue{nullptr};

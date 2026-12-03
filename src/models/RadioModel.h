@@ -2179,6 +2179,38 @@ public:
     // rendering five rows of "0 / 0 packets" for it invents a distinction the
     // wire does not have.
     bool    hasStreamCategoryStats() const { return m_panStream != nullptr; }
+    // The non-Flex transport's own per-stream breakdown (IQ receivers,
+    // telemetry, ...); empty on Flex and on a backend that does not split.
+    QList<IRadioBackend::LinkStream> linkStreams() const
+    {
+        return usesBackendLinkStats() ? m_linkStats.streams : QList<IRadioBackend::LinkStream>{};
+    }
+    // Receive audio reaches AudioEngine from a non-Flex backend (demodulated
+    // here from IQ on SunSDR/ANAN/HL2) rather than as Flex VITA-49 audio
+    // packets, so the Flex per-packet audio diagnostics do not apply.
+    bool    hasLocalRxAudio() const { return usesBackendLinkStats(); }
+    // The backend's RX stream is handed to TX (keyed or just unkeyed).
+    bool    linkRxPaused() const { return usesBackendLinkStats() && m_linkStats.rxPaused; }
+    // Transmit-path health from the backend's TX pacer; measured=false on Flex
+    // and on a backend that does not count its TX path.
+    IRadioBackend::LinkStats::TxPath linkTx() const
+    {
+        return usesBackendLinkStats() ? m_linkStats.tx : IRadioBackend::LinkStats::TxPath{};
+    }
+    // Transmit audio handed to a host-modulating backend (submitTxAudio):
+    // frames this session, when the last block arrived, and the rate over the
+    // last link tick. Counted on the main thread where submitTxAudio runs.
+    struct TxAudioFeed {
+        quint64 frames = 0;
+        qint64 lastMs = -1;     // wall clock of the last block; -1 none yet
+        double rateHz = 0.0;    // 24000 while TX audio flows
+    };
+    TxAudioFeed txAudioFeed() const { return m_txAudioFeed; }
+private:
+    TxAudioFeed m_txAudioFeed;
+    quint64 m_txAudioFramesAtTick = 0;
+    QElapsedTimer m_txAudioRateClock;
+public:
     bool    pendingThrottleLift() const { return m_pendingThrottleLift; }
     int     currentAdaptiveFpsCap() const;  // 0 = throttle inactive
     // The 1..100 waterfall RATE the adaptive throttle caps to for a given fps

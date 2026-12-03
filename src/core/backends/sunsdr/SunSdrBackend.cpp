@@ -247,6 +247,28 @@ SunSdrBackend::SunSdrBackend(QObject* parent)
     m_stream->moveToThread(m_rxThread.get());
     m_rxThread->start();
     m_rxThread->setPriority(QThread::TimeCriticalPriority);
+    // Network diagnostics. The stream publishes from sunsdr-rx; the copy lands
+    // here (queued), so linkStats() is a plain read on the reader's thread.
+    qRegisterMetaType<AetherSDR::IRadioBackend::LinkStats>();
+    connect(m_stream.get(), &SunSdrStream::linkCountersUpdated, this,
+            [this](const IRadioBackend::LinkStats& c) {
+        if (!m_connected)
+            return;   // a late window from a closed session
+        m_link.rxBytes = c.rxBytes;
+        m_link.txBytes = c.txBytes
+            + static_cast<qint64>(m_txPacerBytes.load(std::memory_order_relaxed));
+        m_link.rxPackets = c.rxPackets;
+        m_link.rxPacketsLost = c.rxPacketsLost;
+        // rttMs is owned by publishLinkStats(): the control channel times it.
+        m_link.gapMs = c.gapMs;
+        m_link.gapMaxMs = c.gapMaxMs;
+        m_link.jitterMs = c.jitterMs;
+        m_link.localEndpoint = c.localEndpoint;
+        m_link.streams = c.streams;
+    });
+    m_linkStatsTimer = new QTimer(this);
+    m_linkStatsTimer->setInterval(1000);
+    connect(m_linkStatsTimer, &QTimer::timeout, this, &SunSdrBackend::publishLinkStats);
     m_displayThread = std::make_unique<QThread>();
     m_displayThread->setObjectName(QStringLiteral("sunsdr-display"));
     m_displayWorker = std::make_unique<QObject>();
@@ -1185,6 +1207,17 @@ void SunSdrBackend::openSession(const RadioConnectRequest& request)
                     m_firstIqTimer->stop();
                     m_connected = true;
                     m_sessionKeepaliveTimer->start();
+                    // Started on the first IQ, not at connectRadio(): before
+                    // it there is no link to describe.
+                    m_link = LinkStats{};
+                    m_linkRxPacketsAtLastTick = 0;
+                    m_txPacerBytes.store(0, std::memory_order_relaxed);
+                    m_txPath.reset();
+                    m_txPathPublisher.reset();
+                    m_rttNoReplyLogged = false;
+                    m_rttFirstLogged = false;
+                    m_lastKeyedClock.invalidate();
+                    m_linkStatsTimer->start();
                     emit connected();
                     publishInitialState();
                     tune(m_frequencyHz);
@@ -1339,6 +1372,60 @@ void SunSdrBackend::openSession(const RadioConnectRequest& request)
     m_stream->startIdleTraffic();
 }
 
+void SunSdrBackend::publishLinkStats()
+{
+    LinkStats s = m_link;
+    // Reported from the moment we are connected, even before the stream's
+    // first one-second window has closed; otherwise the first tick reads as
+    // "this transport measures nothing".
+    s.reported = true;
+    // Proof of life for the heartbeat: datagrams arrived since the last tick.
+    // During MOX the radio hands its IQ stream to TX; the 0x1F telemetry
+    // (which carries rear-jack PTT, so it has to reach us while keyed) also
+    // counts here. Live MOX behaviour of this beat is to be confirmed.
+    s.alive = m_connected && m_link.rxPackets != m_linkRxPacketsAtLastTick;
+    m_linkRxPacketsAtLastTick = m_link.rxPackets;
+
+    // Round trip: timed passively from the 2 s session keepalive (see
+    // SunSdrTransport::lastRoundTripMs). A reply older than three keepalives
+    // is not a current measurement.
+    const qint64 rttAge = m_control.lastRoundTripAgeMs();
+    s.rttMs = (rttAge >= 0 && rttAge < 6500) ? m_control.lastRoundTripMs() : -1;
+    if (s.rttMs >= 0 && !m_rttFirstLogged) {
+        m_rttFirstLogged = true;
+        qCInfo(lcSunSdrRx) << "SunSDR control: keepalive answered, round trip"
+                           << s.rttMs << "ms";
+    } else if (!m_rttNoReplyLogged && m_control.roundTripReplies() == 0
+               && m_control.roundTripProbes() >= 6) {
+        m_rttNoReplyLogged = true;
+        qCInfo(lcSunSdrRx) << "SunSDR control: no reply to" << m_control.roundTripProbes()
+                           << "keepalive/state-repeat datagrams; round trip not measurable";
+    }
+
+    // While keyed the radio sends only telemetry on this socket, and the
+    // first window after unkey still spans the handover pause: flag RX as
+    // paused for the key-down plus 2.5 s so neither is scored as the network.
+    const bool keyedNow = m_txSession.state() != TxSessionState::Rx;
+    if (keyedNow)
+        m_lastKeyedClock.start();
+    s.rxPaused = keyedNow
+        || (m_lastKeyedClock.isValid() && m_lastKeyedClock.elapsed() < 2500);
+
+    // 1e5 / 512 = 195.3125 TX IQ datagrams per second (5.12 ms each).
+    s.tx = m_txPathPublisher.snapshot(m_txPath, keyedNow, 100000.0 / 512.0);
+    m_link.rttMs = s.rttMs;
+    m_link.tx = s.tx;
+    m_link.rxPaused = s.rxPaused;
+    emit linkStatsUpdated(s);
+}
+
+IRadioBackend::LinkStats SunSdrBackend::linkStats() const
+{
+    LinkStats s = m_link;
+    s.reported = m_connected;
+    return s;
+}
+
 void SunSdrBackend::disconnectRadio()
 {
     m_txSession.onDisconnect();
@@ -1357,6 +1444,7 @@ void SunSdrBackend::disconnectRadio()
     publishRxRealtimeState();
     m_firstIqTimer->stop();
     m_sessionKeepaliveTimer->stop();
+    m_linkStatsTimer->stop();
     m_hardwarePttActive = false;
     if (m_dspSetupInFlight.load(std::memory_order_acquire)) {
         // The chains are still being prepared: no socket is open and nothing
@@ -3283,21 +3371,33 @@ void SunSdrBackend::startTxPacerThread()
                     } else {
                         // Silence is safer than replaying speech when capture stalls.
                         packet.fill({});
+                        m_txPath.silencePadded.fetch_add(1, std::memory_order_relaxed);
                     }
                 }
                 const auto datagram = encodeTxIq(sequence++, packet);
                 if (!sendNativeTxDatagram(descriptor, datagram)) {
+                    m_txPath.sendFailures.fetch_add(1, std::memory_order_relaxed);
                     QMetaObject::invokeMethod(
                         this, [this]() { m_txSession.onUnderrun(); },
                         Qt::QueuedConnection);
                     break;
                 }
+                m_txPacerBytes.fetch_add(datagram.size(), std::memory_order_relaxed);
+                m_txPath.packets.fetch_add(1, std::memory_order_relaxed);
 #ifdef Q_OS_WIN
                 ::QueryPerformanceCounter(&counter);
+                // How far past its deadline this packet actually left.
+                m_txPath.noteLateUs(static_cast<int>(std::max<LONGLONG>(0,
+                    (counter.QuadPart - nextTarget) * 1'000'000 / frequency.QuadPart)));
                 const TxDeadlineAdvance advance = advanceTxDeadline(
                     nextTarget, counter.QuadPart, ticksPerPacket);
+                if (advance.resynchronized)
+                    m_txPath.lateResyncs.fetch_add(1, std::memory_order_relaxed);
                 nextTarget = advance.nextTarget;
 #else
+                m_txPath.noteLateUs(static_cast<int>(std::max<long long>(0,
+                    std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - nextTarget).count())));
                 nextTarget += kTxPacketPeriod;
 #endif
             }

@@ -36,6 +36,8 @@
 #pragma once
 
 #include "AnanProtocol.h"
+#include "core/backends/IRadioBackend.h"
+#include "core/backends/LinkGapWindow.h"
 
 #include <QDeadlineTimer>
 #include <QElapsedTimer>
@@ -43,6 +45,7 @@
 #include <QObject>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -66,6 +69,17 @@ public:
         std::uint64_t statusPackets{0};
         std::uint64_t micPackets{0};
         std::uint32_t iqSequenceErrors{0};
+        // Frames those gaps skipped (a gap of three frames is one error and
+        // three missing), the packet-loss figure the diagnostics report.
+        std::uint64_t iqPacketsMissing{0};
+        std::uint64_t statusPacketsMissing{0};
+        std::uint64_t micPacketsMissing{0};
+        // Per-DDC and per-channel breakdown for the diagnostics.
+        std::array<std::uint64_t, kMaxDdc> ddcPackets{};
+        std::array<std::uint64_t, kMaxDdc> ddcBytes{};
+        std::array<std::uint64_t, kMaxDdc> ddcMissing{};
+        std::uint64_t statusBytes{0};
+        std::uint64_t micBytes{0};
         std::uint32_t statusSequenceErrors{0};
         std::uint64_t bytesReceived{0};
         qint64 lastIqMs{-1};
@@ -106,6 +120,8 @@ public:
         qintptr descriptor{-1};
         quint32 ipv4{0};      // host byte order
         quint16 port{0};      // host byte order (portBase + 4 = 1029)
+        // The client's TX byte counter; the DUC pacer thread adds to it.
+        std::atomic<std::uint64_t>* sentBytes{nullptr};
         [[nodiscard]] bool valid() const noexcept { return descriptor >= 0 && port != 0; }
         bool send(const std::uint8_t* data, std::size_t size) const noexcept;
     };
@@ -162,6 +178,10 @@ signals:
     void statusReceived(const AetherSDR::anan::HighPriorityStatus& status);
     void micReceived(const std::array<float, kMicSamplesPerPacket>& samples);
     void sequenceErrorsChanged(std::uint32_t iqErrors);
+    // Once per second while datagrams arrive, from the client thread: session
+    // byte/packet/loss totals plus the closed delivery-gap window. `reported`
+    // and `alive` are left for the backend, which owns the connection state.
+    void linkCountersUpdated(const AetherSDR::IRadioBackend::LinkStats& counters);
 
 private slots:
     void onReadyRead();
@@ -201,7 +221,11 @@ private:
     void trackIqSequence(int ddc);
     void resetIqSequence(int ddc) { m_lastIqSeq[static_cast<std::size_t>(ddc)] = 0; }
     std::uint32_t m_lastStatusSeq = 0;
+    std::uint32_t m_lastMicSeq = 0;
     LinkStats m_stats;
+    void publishLinkCountersIfDue();
+    AetherSDR::LinkGapWindow m_gapWindow;
+    mutable std::atomic<std::uint64_t> m_txBytes{0};   // handed to the DUC sender
     QElapsedTimer m_clock;
     QElapsedTimer m_seqErrorLogClock;
     QDeadlineTimer m_pttOffGrace;

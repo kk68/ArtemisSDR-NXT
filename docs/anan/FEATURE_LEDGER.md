@@ -186,6 +186,47 @@ while NNR is on. An engaged NNR lights the DSP tab. GUI only: no backend,
 persistence or wire change. Owner: `VfoWidget.*`. Test:
 `gui_nested_lifetime_test` (`hostNnrRowInVfoDspTab`). Verified live on 2026-12-03 on both the SunSDR2 DX and the ANAN-7000DLE.
 
+## Network diagnostics link stats (v1.0.1+)
+
+ANAN read "Off" in the status-bar Network field and Network Diagnostics: the
+backend never published `IRadioBackend::LinkStats`. `AnanClient` now counts
+frames skipped by DDC sequence gaps (`iqPacketsMissing`; `iqSequenceErrors`
+still counts gap events), TX bytes (command packets and the DUC sender), and a
+one-second delivery-gap window (`LinkGapWindow`), and emits them once a second
+from `anan-rx` with RX bytes and DDC + status + mic packet totals.
+`AnanBackend` publishes `linkStatsUpdated` every second from the first DDC frame
+until disconnect. RTT stays -1 (not measured). No wire change. Tests:
+`anan_client_test` (missing-frame count), `anan_backend_test` (publication,
+gap/endpoint/TX bytes, five-frame loss, silent link, not reported after
+disconnect). Live check pending.
+
+Diagnostics then described these links with the Flex layout: five VITA-49
+category rows read "n/a", and Audio Playback read "Waiting for RX audio" with
+~1000 "underruns"/s that were the 1 ms fallback drain finding the
+already-drained intermediate buffer empty (by design on the arrival-driven
+PortAudio path). `LinkStats` now carries an optional per-stream breakdown
+(`LinkStream`: name, bytes, packets, lost or -1 when unsequenced), and the
+dialog relabels those rows with it. For any non-Flex backend the audio panel
+reads `AudioEngine::rxPlayoutStats()` instead: frames fed per second (24 kHz
+nominal), time since the last block, PortAudio output-ring fill and target,
+and ring starvations (partial + empty), with captions renamed to match (IQ
+arrival gap, ring starvations). Qt audio output shows "not measured on this
+output". Flex is unchanged.
+ANAN rows: each DDC that has carried IQ (`DDCn IQ`), Status, and Mic once it
+flows; status and mic loss now count skipped frames too. `anan_backend_test`
+checks the DDC and status rows. Live check pending.
+
+Transmit: `LinkStats::TxPath` is counted lock-free in the TX pacer thread
+(`TxPathCounters`) and published with the link tick (`TxPathPublisher`):
+keyed state, datagrams sent and per second against nominal, datagrams sent as
+silence because the TX audio queue was empty, late restarts (the pacer fell
+more than one packet behind and `advance*Deadline` resynchronised), worst send
+lateness in the last second, and send failures. Shown in a new Transmit panel
+in Network Diagnostics (non-Flex only). No wire change.
+ANAN nominal is 800 DUC datagrams/s. RTT stays not measured: Protocol 2 has
+no replies. Tests: `anan_backend_test` keys MOX on loopback with no TX audio
+and checks ~800/s, lateness, and silence-padded packets. Live check pending.
+
 ## Consistent RX spectrum units (26.9.3.6)
 
 RX spectrum and waterfall now use shared `HostSpectrumCalibration` to convert

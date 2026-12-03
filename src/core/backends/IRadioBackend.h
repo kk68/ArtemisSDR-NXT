@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QList>
 #include <QMap>
 #include <QObject>
 #include <QString>
@@ -757,6 +758,18 @@ public:
     // override this answers — means "I measure no transport", and the consumer
     // keeps whatever source it was already using. That is what makes this
     // additive: the Flex path never sees a LinkStats at all.
+    // One separately-counted stream inside a transport (an IQ receiver, a
+    // telemetry channel), so diagnostics can show the radio's own breakdown
+    // instead of the Flex VITA-49 categories. Cumulative, this session.
+    struct LinkStream {
+        QString name;          // operator-facing: "RX1 IQ", "Telemetry", ...
+        qint64  bytes = 0;
+        quint64 packets = 0;
+        // Frames skipped by sequence gaps; -1 when the stream carries no
+        // sequence numbers, so loss cannot be measured (not the same as 0).
+        qint64  lost = -1;
+    };
+
     struct LinkStats {
         // False: this backend measures nothing; ignore every field below.
         bool reported = false;
@@ -782,6 +795,34 @@ public:
 
         // "ip:port" of the local socket, empty when not bound.
         QString localEndpoint;
+
+        // The radio has handed its receive stream to TX (keyed, or just
+        // unkeyed): delivery timing and loss describe the TX handover, not
+        // the network, so the quality scorer must not judge the link by them.
+        bool rxPaused = false;
+
+        // Optional per-stream breakdown; empty when the transport does not
+        // split its traffic (the totals above are then the whole story).
+        QList<LinkStream> streams;
+
+        // Transmit-path health, counted in the backend's own TX pacer thread
+        // (the thread that puts TX IQ on the wire at the radio's fixed rate).
+        struct TxPath {
+            bool measured = false;      // this backend counts its TX path
+            bool keyed = false;         // a TX session is running now
+            double nominalPacketsPerSecond = 0.0;
+            // Cumulative this connection, across key-downs.
+            quint64 packets = 0;        // TX IQ datagrams sent
+            quint64 silencePadded = 0;  // sent as silence: TX audio had run dry
+            quint64 lateResyncs = 0;    // pacer > 1 packet late; schedule restarted
+            quint64 sendFailures = 0;
+            // Over the backend's last ~1 s publication window.
+            double packetsPerSecond = 0.0;
+            double silencePaddedPerSecond = 0.0;
+            double lateResyncsPerSecond = 0.0;
+            int worstLateUs = -1;       // largest send lateness; -1 = none sent
+        };
+        TxPath tx;
     };
     virtual LinkStats linkStats() const { return {}; }
 

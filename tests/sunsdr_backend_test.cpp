@@ -1324,9 +1324,71 @@ int main(int argc, char** argv)
         QObject::disconnect(ovlConn);
     }
 
+    // Network diagnostics: the stream's per-second window reaches RadioModel
+    // through linkStatsUpdated, so the status bar is not stuck at "Off".
+    {
+        QList<IRadioBackend::LinkStats> ticks;
+        const auto linkConn = QObject::connect(&backend, &IRadioBackend::linkStatsUpdated,
+            [&](const IRadioBackend::LinkStats& s) { ticks.append(s); });
+        // Feed IQ steadily (every 40 ms) for long enough to close windows.
+        auto feed = [&](std::uint16_t first, std::uint16_t last) {
+            for (std::uint16_t seq = first; seq <= last; ++seq) {
+                radio.stream.writeDatagram(iqFrame(seq), QHostAddress::LocalHost, iqLocalPort);
+                QDeadlineTimer pace(40);
+                while (!pace.hasExpired()) QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+            }
+        };
+        // Settle the sequence tracker after the earlier tests' jumps.
+        feed(3000, 3030);
+        check(!ticks.isEmpty() && ticks.last().reported && ticks.last().alive,
+              "link stats: published once a second, reported and alive while IQ flows");
+        const IRadioBackend::LinkStats before = backend.linkStats();
+        check(before.reported && before.rxPackets > 0
+                  && before.gapMs >= 0 && before.gapMaxMs >= before.gapMs
+                  && before.txBytes > 0 && !before.localEndpoint.isEmpty(),
+              "link stats: packets, delivery gap, idle TX bytes and endpoint");
+        // The fake radio echoes every control datagram, so the 2 s keepalive
+        // is "answered" and its round trip is timed passively.
+        check(before.rttMs >= 0 && before.rttMs < 100,
+              "link stats: keepalive reply timed as the round trip");
+        check(before.tx.measured && !before.tx.keyed
+                  && std::abs(before.tx.nominalPacketsPerSecond - 195.3125) < 1e-6
+                  && (radio.txArrivalNs.isEmpty() || before.tx.packets > 0)
+                  && before.tx.sendFailures == 0,
+              "link stats: TX path measured, unkeyed, 195.3/s nominal, earlier key-downs counted");
+        // Five datagrams lost on the wire, then a full window of clean IQ.
+        feed(3036, 3070);
+        const IRadioBackend::LinkStats after = backend.linkStats();
+        check(after.rxPacketsLost - before.rxPacketsLost == 5
+                  && after.rxPackets > before.rxPackets,
+              "link stats: a five-datagram sequence gap counts as five lost");
+        auto findStream = [](const IRadioBackend::LinkStats& s, const QString& name) {
+            for (const auto& st : s.streams)
+                if (st.name == name) return st;
+            return IRadioBackend::LinkStream{};
+        };
+        const auto rx1Before = findStream(before, QStringLiteral("RX1 IQ"));
+        const auto rx1After = findStream(after, QStringLiteral("RX1 IQ"));
+        check(rx1After.packets > rx1Before.packets && rx1After.bytes > rx1Before.bytes
+                  && rx1After.lost - rx1Before.lost == 5,
+              "link stats: RX1 IQ stream carries its own packets, bytes and the five lost");
+        // RX2 carried IQ earlier in this test, so it is listed with its own count.
+        check(!after.streams.isEmpty() && after.streams.last().name == QStringLiteral("Telemetry")
+                  && after.streams.last().lost == -1
+                  && findStream(after, QStringLiteral("RX2 IQ")).packets > 0,
+              "link stats: RX2 IQ listed once it has carried IQ; telemetry listed as unsequenced");
+        // A silent link must stop beating.
+        ticks.clear();
+        spinUntil([&] { return ticks.size() >= 2; }, 3000);
+        check(ticks.size() >= 2 && !ticks.last().alive,
+              "link stats: a silent stream reads not alive");
+        QObject::disconnect(linkConn);
+    }
+
     backend.disconnectRadio();
     check(spinUntil([&]() { return disconnected; }) && !backend.isConnected(),
           "emits stop once and tears the session down");
+    check(!backend.linkStats().reported, "link stats: not reported after disconnect");
     check(spinUntil([&]() { return !radio.commands.isEmpty()
                                   && radio.commands.last() == 2; }),
           "disconnect sends the stop-stream command once");

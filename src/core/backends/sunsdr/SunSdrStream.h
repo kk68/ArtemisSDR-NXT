@@ -1,6 +1,8 @@
 #pragma once
 
 #include "SunSdrProtocol.h"
+#include "core/backends/IRadioBackend.h"
+#include "core/backends/LinkGapWindow.h"
 
 #include <QHostAddress>
 #include <QElapsedTimer>
@@ -59,11 +61,18 @@ public:
     // to TX, so the restart is not counted as loss.
     void requestSequenceResync() noexcept;
 
+signals:
+    // Once per second while datagrams arrive, from the stream thread: session
+    // byte/packet/loss totals plus the closed delivery-gap window. `reported`
+    // and `alive` are left for the backend, which owns the connection state.
+    void linkCountersUpdated(const AetherSDR::IRadioBackend::LinkStats& counters);
+
 private slots:
     void onReadyRead();
 
 private:
     void runIdlePacer(std::stop_token stop, qintptr descriptor) noexcept;
+    void publishLinkCountersIfDue();
 
     QUdpSocket* m_socket = nullptr;
     // RX-idle stream: sent from its own steadily scheduled thread, never from
@@ -74,6 +83,13 @@ private:
     FrameHandler m_handler;
     TelemetryHandler m_telemetryHandler;
     std::array<std::optional<std::uint16_t>, 2> m_lastSequence{};
+    // Time since each receiver's previous IQ datagram. A receiver silent for
+    // longer than kStreamPauseResyncMs restarted (the radio hands its stream
+    // to TX while keyed), so its next datagram resyncs instead of counting
+    // the sequence jump as loss. A real outage still shows as arrival gap,
+    // jitter and a dead heartbeat.
+    static constexpr qint64 kStreamPauseResyncMs = 250;
+    std::array<QElapsedTimer, 2> m_lastIqClock{};
     std::array<std::uint64_t, 2> m_missingPerReceiver{};
     std::array<std::uint64_t, 2> m_iqPerReceiver{};
     std::uint64_t m_telemetry = 0;
@@ -85,6 +101,13 @@ private:
     std::uint64_t m_missing = 0;
     std::atomic<std::uint64_t> m_idleSent{0};
     std::atomic<std::uint64_t> m_idleLate{0};
+    // Link diagnostics (stream thread only, except the TX byte counter, which
+    // sendTxDatagram() and the idle pacer thread both add to).
+    std::uint64_t m_rxBytes = 0;
+    std::array<std::uint64_t, 2> m_iqBytesPerReceiver{};
+    std::uint64_t m_telemetryBytes = 0;
+    std::atomic<std::uint64_t> m_txBytes{0};
+    AetherSDR::LinkGapWindow m_gapWindow;
 };
 
 } // namespace AetherSDR::sunsdr

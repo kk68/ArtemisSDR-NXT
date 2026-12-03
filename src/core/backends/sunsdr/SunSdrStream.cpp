@@ -178,6 +178,7 @@ void SunSdrStream::runIdlePacer(std::stop_token stop, qintptr descriptor) noexce
 #endif
         if (sent == static_cast<decltype(sent)>(idle.size())) {
             m_idleSent.fetch_add(1, std::memory_order_relaxed);
+            m_txBytes.fetch_add(idle.size(), std::memory_order_relaxed);
             ++sequence;
         }
         next += kPeriod;
@@ -201,7 +202,10 @@ bool SunSdrStream::sendTxDatagram(std::span<const std::uint8_t> datagram)
     }
     const QByteArray bytes(reinterpret_cast<const char*>(datagram.data()),
                            static_cast<qsizetype>(datagram.size()));
-    return m_socket->write(bytes) == bytes.size();
+    if (m_socket->write(bytes) != bytes.size())
+        return false;
+    m_txBytes.fetch_add(static_cast<std::uint64_t>(bytes.size()), std::memory_order_relaxed);
+    return true;
 }
 
 void SunSdrStream::close()
@@ -217,6 +221,7 @@ void SunSdrStream::close()
     m_handler = {};
     m_telemetryHandler = {};
     m_lastSequence = {};
+    m_lastIqClock = {};
     m_missingPerReceiver = {};
     m_iqPerReceiver = {};
     m_telemetry = 0;
@@ -228,6 +233,11 @@ void SunSdrStream::close()
     m_missing = 0;
     m_idleSent.store(0, std::memory_order_relaxed);
     m_idleLate.store(0, std::memory_order_relaxed);
+    m_rxBytes = 0;
+    m_iqBytesPerReceiver = {};
+    m_telemetryBytes = 0;
+    m_txBytes.store(0, std::memory_order_relaxed);
+    m_gapWindow.reset();
 }
 
 quint16 SunSdrStream::localPort() const noexcept { return m_socket->localPort(); }
@@ -277,6 +287,7 @@ void SunSdrStream::requestSequenceResync() noexcept
 
 void SunSdrStream::onReadyRead()
 {
+    m_gapWindow.onWakeup();
     while (m_socket->hasPendingDatagrams()) {
         const QNetworkDatagram datagram = m_socket->receiveDatagram();
         if (datagram.senderAddress() != m_radio || datagram.senderPort() != m_sourcePort) {
@@ -284,6 +295,7 @@ void SunSdrStream::onReadyRead()
             continue;
         }
         const QByteArray data = datagram.data();
+        m_rxBytes += static_cast<std::uint64_t>(data.size());
         const auto bytes = std::span<const std::uint8_t>(
             reinterpret_cast<const std::uint8_t*>(data.constData()),
             static_cast<std::size_t>(data.size()));
@@ -292,6 +304,7 @@ void SunSdrStream::onReadyRead()
             && bytes[3] == 0x1f) {
             ++m_accepted;
             ++m_telemetry;
+            m_telemetryBytes += bytes.size();
             if (m_telemetryHandler) {
                 m_telemetryHandler(bytes);
             }
@@ -308,6 +321,12 @@ void SunSdrStream::onReadyRead()
             m_lastSequence = {};
         }
         std::optional<std::uint16_t>& last = m_lastSequence[frame->receiver];
+        if (frame->receiver < 2) {
+            QElapsedTimer& clock = m_lastIqClock[static_cast<std::size_t>(frame->receiver)];
+            if (clock.isValid() && clock.elapsed() > kStreamPauseResyncMs)
+                last.reset();   // the stream restarted after a pause; not loss
+            clock.start();
+        }
         if (last) {
             const std::uint16_t distance = static_cast<std::uint16_t>(frame->sequence - *last);
             if (distance > 1 && distance < 0x8000) {
@@ -322,10 +341,47 @@ void SunSdrStream::onReadyRead()
         last = frame->sequence;
         if (frame->receiver < 2) {
             ++m_iqPerReceiver[static_cast<std::size_t>(frame->receiver)];
+            m_iqBytesPerReceiver[static_cast<std::size_t>(frame->receiver)] += bytes.size();
         }
         ++m_accepted;
         m_handler(*frame);
     }
+    publishLinkCountersIfDue();
+}
+
+void SunSdrStream::publishLinkCountersIfDue()
+{
+    if (!m_gapWindow.due())
+        return;
+    const LinkGapWindow::Figures gaps = m_gapWindow.close();
+    IRadioBackend::LinkStats c;
+    c.rxBytes = static_cast<qint64>(m_rxBytes);
+    c.txBytes = static_cast<qint64>(m_txBytes.load(std::memory_order_relaxed));
+    c.rxPackets = m_accepted;
+    c.rxPacketsLost = m_missing;
+    // A one-way UDP stream: nothing the radio sends answers a specific
+    // datagram of ours, so there is no round trip to time. -1 = not measured.
+    c.rttMs = -1;
+    c.gapMs = gaps.meanGapMs;
+    c.gapMaxMs = gaps.maxGapMs;
+    c.jitterMs = gaps.jitterMs;
+    c.localEndpoint = QStringLiteral("%1:%2")
+        .arg(m_socket->localAddress().toString()).arg(m_socket->localPort());
+    // The radio's own breakdown: one IQ stream per physical receiver (RX2 only
+    // once it has carried traffic) and the 0x1F telemetry, which has no
+    // sequence number and so no measurable loss.
+    for (int rx = 0; rx < 2; ++rx) {
+        const auto i = static_cast<std::size_t>(rx);
+        if (rx == 1 && m_iqPerReceiver[i] == 0)
+            continue;
+        c.streams.append({QStringLiteral("RX%1 IQ").arg(rx + 1),
+                          static_cast<qint64>(m_iqBytesPerReceiver[i]),
+                          m_iqPerReceiver[i],
+                          static_cast<qint64>(m_missingPerReceiver[i])});
+    }
+    c.streams.append({QStringLiteral("Telemetry"), static_cast<qint64>(m_telemetryBytes),
+                      m_telemetry, -1});
+    emit linkCountersUpdated(c);
 }
 
 } // namespace AetherSDR::sunsdr

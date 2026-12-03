@@ -25,6 +25,7 @@
 #pragma once
 
 #include "core/backends/IRadioBackend.h"
+#include "core/backends/TxPathCounters.h"
 #include "core/backends/anan/AnanClient.h"
 #include "core/backends/anan/AnanProtocol.h"
 #include "core/backends/anan/AnanTxDsp.h"
@@ -70,6 +71,7 @@ public:
     void connectRadio(const RadioConnectRequest& request) override;
     void disconnectRadio() override;
     bool isConnected() const override { return m_connected; }
+    LinkStats linkStats() const override;
 
     bool createSlice(const QString& panId, double frequencyHz) override;
     bool removeSlice(int sliceId) override;
@@ -315,6 +317,12 @@ private:
     double m_pendingBandwidthHz = 0.0;
 
     bool m_connected = false;
+    // Network diagnostics: AnanClient's per-second counters, mirrored onto
+    // this thread and published once a second while connected (HL2 pattern).
+    void publishLinkStats();
+    LinkStats m_link;
+    QTimer* m_linkStatsTimer = nullptr;
+    quint64 m_linkRxPacketsAtLastTick = 0;
     bool m_connecting = false;
     QString m_serial;
     QString m_model{QStringLiteral("ANAN-7000DLE")};
@@ -567,6 +575,9 @@ private:
     std::atomic<bool> m_txMonitorOn{false};
     std::atomic<std::uint64_t> m_txPacketsSent{0};
     std::atomic<std::uint64_t> m_txPacerUnderruns{0};
+    // TX pacer health for the diagnostics, cumulative across key-downs.
+    TxPathCounters m_txPath;
+    TxPathPublisher m_txPathPublisher;
     bool m_txTuneActive = false;
     QElapsedTimer m_txMeterClock;
     QElapsedTimer m_txTelemetryLogClock;

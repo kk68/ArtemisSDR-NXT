@@ -4915,7 +4915,7 @@ void AudioEngine::reportRxSinkHealth(bool asioRunning)
     if (m_rxSinkReportClock.elapsed() < 1000) {
         return;
     }
-    m_rxSinkReportClock.restart();
+    const qint64 windowMs = m_rxSinkReportClock.restart();
     quint64 partial = 0, empty = 0, concealed = 0, prebuffer = 0;
     quint64 clockDrops = 0, clockRepeats = 0, lowWater = 0;
     quint64 written = 0, read = 0, callbacks = 0;
@@ -4980,6 +4980,25 @@ void AudioEngine::reportRxSinkHealth(bool asioRunning)
     const RxSinkHealth now{partial, empty, concealed, prebuffer, underruns,
                            trims, trimFrames, clockDrops, clockRepeats,
                            lowWater, fed, written, read, callbacks};
+    {
+        std::lock_guard<std::mutex> lock(m_rxPlayoutStatsMutex);
+        RxPlayoutStats& s = m_rxPlayoutStats;
+        const double windowS = static_cast<double>(std::max<qint64>(windowMs, 1)) / 1000.0;
+        // Counters restart with a reopened device; a drop is a new session.
+        auto delta = [](quint64 cur, quint64 before) { return cur >= before ? cur - before : cur; };
+        s.fedRateHz = static_cast<double>(delta(fed, last.fed)) / windowS;
+        s.starvationsPerSecond = asioRunning
+            ? static_cast<double>(delta(partial + empty, last.partial + last.empty)) / windowS
+            : 0.0;
+        s.fedFrames = fed;
+        s.portAudio = asioRunning;
+        s.starvations = partial + empty;
+        s.concealedFrames = concealed;
+        s.queuedMs = asioRunning ? queuedMs : -1;
+        const int ringRate = asioRunning ? m_portAudioAsio->sampleRate() : 0;
+        s.targetMs = (asioRunning && ringRate > 0 && targetFrames > 0)
+            ? static_cast<int>(1000LL * targetFrames / ringRate) : -1;
+    }
     if (!m_rxSinkRateClock.isValid()) {
         m_rxSinkRateClock.start();
         m_rxSinkRateStart = now;
@@ -5482,6 +5501,7 @@ void AudioEngine::processRxAudioData(const QByteArray& pcm, bool emitTncTap,
         alignedBytes == pcm.size() ? pcm : pcm.left(alignedBytes);
     if (targetBuffer == RxAudioBuffer::Main) {
         m_rxFedFrames += static_cast<quint64>(alignedBytes / kFrameBytes);
+        m_rxLastFedMs.store(QDateTime::currentMSecsSinceEpoch(), std::memory_order_relaxed);
     }
 
     if (targetBuffer == RxAudioBuffer::Main

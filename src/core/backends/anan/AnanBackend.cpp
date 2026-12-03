@@ -139,6 +139,27 @@ AnanBackend::AnanBackend(QObject* parent)
             Qt::QueuedConnection);
     connect(m_client.get(), &AnanClient::statusReceived, this, &AnanBackend::onStatus,
             Qt::QueuedConnection);
+    // Network diagnostics. The client publishes from anan-rx; the copy lands
+    // here, so linkStats() is a plain read on the reader's thread.
+    qRegisterMetaType<AetherSDR::IRadioBackend::LinkStats>();
+    connect(m_client.get(), &AnanClient::linkCountersUpdated, this,
+            [this](const IRadioBackend::LinkStats& c) {
+        if (!m_connected)
+            return;   // a late window from a closed session
+        m_link.rxBytes = c.rxBytes;
+        m_link.txBytes = c.txBytes;
+        m_link.rxPackets = c.rxPackets;
+        m_link.rxPacketsLost = c.rxPacketsLost;
+        m_link.rttMs = c.rttMs;
+        m_link.gapMs = c.gapMs;
+        m_link.gapMaxMs = c.gapMaxMs;
+        m_link.jitterMs = c.jitterMs;
+        m_link.localEndpoint = c.localEndpoint;
+        m_link.streams = c.streams;
+    }, Qt::QueuedConnection);
+    m_linkStatsTimer = new QTimer(this);
+    m_linkStatsTimer->setInterval(1000);
+    connect(m_linkStatsTimer, &QTimer::timeout, this, &AnanBackend::publishLinkStats);
 
     connect(&m_dsp, &hl2::Hl2RxDsp::audioReady, this,
             [this](const std::vector<float>& pcm) { handleAudio(pcm); },
@@ -888,8 +909,38 @@ void AnanBackend::onFirstIq()
     }
     m_connecting = false;
     m_connected = true;
+    // Started on the first DDC frame: before it there is no link to describe.
+    m_link = LinkStats{};
+    m_linkRxPacketsAtLastTick = 0;
+    m_txPath.reset();
+    m_txPathPublisher.reset();
+    m_linkStatsTimer->start();
     emit connected();
     publishInitialState();
+}
+
+void AnanBackend::publishLinkStats()
+{
+    LinkStats s = m_link;
+    // Reported from the moment we are connected, even before the client's
+    // first one-second window has closed.
+    s.reported = true;
+    // Proof of life for the heartbeat: datagrams (DDC, status or mic) arrived
+    // since the last tick. Status frames keep flowing while keyed.
+    s.alive = m_connected && m_link.rxPackets != m_linkRxPacketsAtLastTick;
+    m_linkRxPacketsAtLastTick = m_link.rxPackets;
+    // 192000 / 240 = 800 DUC datagrams per second (1.25 ms each).
+    s.tx = m_txPathPublisher.snapshot(m_txPath, txSessionState() != TxSessionState::Rx,
+                                      static_cast<double>(kDucRateHz) / kDucSamplesPerPacket);
+    m_link.tx = s.tx;
+    emit linkStatsUpdated(s);
+}
+
+IRadioBackend::LinkStats AnanBackend::linkStats() const
+{
+    LinkStats s = m_link;
+    s.reported = m_connected;
+    return s;
 }
 
 void AnanBackend::onConnectTimeout()
@@ -922,6 +973,7 @@ void AnanBackend::disconnectRadio()
     m_txTuneActive = false;
     m_rxEnabled.store(false, std::memory_order_release);
     m_connected = false;
+    m_linkStatsTimer->stop();
     publishOverload();
     QMetaObject::invokeMethod(m_client.get(), [client = m_client.get()]() {
         client->close();   // one run=0 frame, then silence

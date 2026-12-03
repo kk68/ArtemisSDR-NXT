@@ -266,6 +266,9 @@ int main(int argc, char** argv)
     check(client.linkStats().iqPackets == 3 && client.linkStats().iqSequenceErrors == 1,
           "client: link stats count packets and the sequence gap",
           std::to_string(client.linkStats().iqSequenceErrors));
+    check(client.linkStats().iqPacketsMissing == 1,
+          "client: the gap skipped exactly one frame",
+          std::to_string(client.linkStats().iqPacketsMissing));
 
     // ── The DDC0 pair is counted too, and a reconfigured stream starts fresh ──
     // The radio keeps counting on a disabled DDC, so the first pair frame after

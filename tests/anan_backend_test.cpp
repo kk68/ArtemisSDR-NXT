@@ -1239,11 +1239,78 @@ int main(int argc, char** argv)
               "multi RX: teardown returns to exactly the primary DDC");
     }
 
+    // Network diagnostics: the client's per-second window reaches RadioModel
+    // through linkStatsUpdated, so the status bar is not stuck at "Off".
+    {
+        QList<IRadioBackend::LinkStats> ticks;
+        const auto linkConn = QObject::connect(&backend, &IRadioBackend::linkStatsUpdated,
+            [&](const IRadioBackend::LinkStats& s) { ticks.append(s); });
+        auto feed = [&](std::uint32_t first, std::uint32_t last) {
+            for (std::uint32_t seq = first; seq <= last; ++seq) {
+                radio.sendIq(seq);
+                spinUntil([] { return false; }, 40);
+            }
+        };
+        feed(5000, 5030);   // settles the tracker after the earlier jumps
+        check(!ticks.isEmpty() && ticks.last().reported && ticks.last().alive,
+              "link stats: published once a second, reported and alive while IQ flows");
+        const IRadioBackend::LinkStats before = backend.linkStats();
+        check(before.reported && before.rxPackets > 0 && before.rttMs == -1
+                  && before.gapMs >= 0 && before.gapMaxMs >= before.gapMs
+                  && before.txBytes > 0 && !before.localEndpoint.isEmpty(),
+              "link stats: packets, delivery gap, TX bytes and endpoint; RTT not measured");
+        check(before.tx.measured && !before.tx.keyed
+                  && std::abs(before.tx.nominalPacketsPerSecond - 800.0) < 1e-6
+                  && before.tx.packets > 0 && before.tx.sendFailures == 0,
+              "link stats: TX path measured, unkeyed, 800/s nominal, earlier DUC packets counted");
+        feed(5036, 5070);   // five DDC frames lost on the wire
+        const IRadioBackend::LinkStats after = backend.linkStats();
+        check(after.rxPacketsLost - before.rxPacketsLost == 5 && after.rxPackets > before.rxPackets,
+              "link stats: a five-frame sequence gap counts as five lost",
+              std::to_string(after.rxPacketsLost - before.rxPacketsLost));
+        auto findStream = [](const IRadioBackend::LinkStats& s, const QString& name) {
+            for (const auto& st : s.streams)
+                if (st.name == name) return st;
+            return IRadioBackend::LinkStream{};
+        };
+        const auto ddcBefore = findStream(before, QStringLiteral("DDC2 IQ"));
+        const auto ddcAfter = findStream(after, QStringLiteral("DDC2 IQ"));
+        check(ddcAfter.packets > ddcBefore.packets && ddcAfter.bytes > ddcBefore.bytes
+                  && ddcAfter.lost - ddcBefore.lost == 5,
+              "link stats: DDC2 IQ stream carries its own packets, bytes and the five lost",
+              std::to_string(ddcAfter.lost - ddcBefore.lost));
+        check(!findStream(after, QStringLiteral("Status")).name.isEmpty()
+                  && findStream(after, QStringLiteral("Status")).lost >= 0,
+              "link stats: status channel listed with sequence-gap loss");
+        ticks.clear();
+        spinUntil([&] { return ticks.size() >= 2; }, 3000);
+        check(ticks.size() >= 2 && !ticks.last().alive, "link stats: a silent stream reads not alive");
+
+        // Keyed: the TX pacer's live rate reaches the snapshot. No PC audio is
+        // fed here, so every MOX packet is silence-padded.
+        const quint64 silenceBefore = backend.linkStats().tx.silencePadded;
+        backend.setKeying(true);
+        ticks.clear();
+        spinUntil([&] { return ticks.size() >= 3; }, 5000);
+        const IRadioBackend::LinkStats::TxPath keyedTx =
+            ticks.isEmpty() ? IRadioBackend::LinkStats::TxPath{} : ticks.last().tx;
+        check(keyedTx.keyed && keyedTx.packetsPerSecond > 400.0 && keyedTx.packetsPerSecond < 1000.0
+                  && keyedTx.worstLateUs >= 0,
+              "link stats: keyed TX reports a live DUC packet rate near 800/s and its lateness",
+              std::to_string(keyedTx.packetsPerSecond));
+        check(keyedTx.silencePadded > silenceBefore && keyedTx.silencePaddedPerSecond > 0.0,
+              "link stats: MOX with no TX audio counts silence-padded packets");
+        backend.setKeying(false);
+        check(backend.txSessionState() == TxSessionState::Rx, "link stats: unkeyed after the TX check");
+        QObject::disconnect(linkConn);
+    }
+
     int disconnectedSignals = 0;
     QObject::connect(&backend, &IRadioBackend::disconnected, [&] { ++disconnectedSignals; });
     const int hpStop = radio.hpPackets.size();
     backend.disconnectRadio();
     check(disconnectedSignals == 1 && !backend.isConnected(), "disconnect: signalled");
+    check(!backend.linkStats().reported, "link stats: not reported after disconnect");
     check(spinUntil([&] { return radio.hpPackets.size() > hpStop; })
               && (std::uint8_t(radio.hpPackets.last()[4]) & 0x01) == 0,
           "disconnect: run=0 frame reached the radio");

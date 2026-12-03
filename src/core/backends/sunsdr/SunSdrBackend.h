@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/backends/IRadioBackend.h"
+#include "core/backends/TxPathCounters.h"
 #include "core/backends/hl2/Hl2RxDsp.h"
 #include "core/backends/hl2/Hl2Spectrum.h"
 #include "core/backends/StepAttenuatorController.h"
@@ -56,6 +57,7 @@ public:
     void openSession(const RadioConnectRequest& request);
     void disconnectRadio() override;
     bool isConnected() const override { return m_connected; }
+    LinkStats linkStats() const override;
     void setSliceFrequency(int sliceId, double hz) override;
     void setSliceMode(int sliceId, const QString& mode) override;
     void setSliceFilter(int sliceId, int lowHz, int highHz) override;
@@ -275,6 +277,21 @@ private:
     std::unique_ptr<Resampler> m_rx2QResampler;
     std::unique_ptr<QTimer> m_firstIqTimer;
     std::unique_ptr<QTimer> m_sessionKeepaliveTimer;
+    // Network diagnostics: SunSdrStream's per-second counters, mirrored onto
+    // this thread and published once a second while connected (HL2 pattern).
+    void publishLinkStats();
+    LinkStats m_link;
+    QTimer* m_linkStatsTimer = nullptr;
+    quint64 m_linkRxPacketsAtLastTick = 0;
+    // TX IQ bytes the native pacer thread put on the wire; it sends on the
+    // stream's descriptor directly, so the stream cannot count them.
+    std::atomic<std::uint64_t> m_txPacerBytes{0};
+    // TX pacer health (packets, silence padding, lateness, send failures).
+    TxPathCounters m_txPath;
+    TxPathPublisher m_txPathPublisher;
+    bool m_rttNoReplyLogged = false;
+    QElapsedTimer m_lastKeyedClock;   // restarted on every tick spent keyed
+    bool m_rttFirstLogged = false;
     std::unique_ptr<QTimer> m_txSpectrumTimer;
     std::unique_ptr<QTimer> m_rx2TopologyTimer;
     std::vector<RxTopologyStep> m_rx2TopologySteps;

@@ -615,6 +615,32 @@ public:
     qsizetype rxBufferBytes() const { return m_rxBufferBytes.load(); }
     qsizetype rxBufferPeakBytes() const { return m_rxBufferPeakBytes.load(); }
     quint64 rxBufferUnderrunCount() const { return m_rxBufferUnderrunCount.load(); }
+    // Receive playout as the speaker actually experiences it, refreshed once a
+    // second on the engine thread. Unlike rxBufferUnderrunCount() — which on
+    // the arrival-driven paths counts every 1 ms fallback tick that finds the
+    // (already drained) intermediate buffer empty — these are real: frames the
+    // radio path delivered, and on PortAudio the callbacks that found too
+    // little audio in the output ring.
+    struct RxPlayoutStats {
+        bool portAudio = false;       // the ring fields below are measured
+        quint64 fedFrames = 0;        // 24 kHz stereo frames accepted (cumulative)
+        qint64 lastFedMs = -1;        // wall clock when fedFrames last advanced
+        quint64 starvations = 0;      // partial + empty ring starvations (cumulative)
+        quint64 concealedFrames = 0;  // output frames synthesised over a shortfall
+        int queuedMs = -1;            // output ring fill now
+        int targetMs = -1;            // the ring fill the clock matcher holds
+        // Rates over the engine's own last ~1 s window, so a reader on another
+        // thread never differences two snapshots that straddle a refresh.
+        double fedRateHz = 0.0;           // nominal 24000 while audio plays
+        double starvationsPerSecond = 0.0;
+    };
+    RxPlayoutStats rxPlayoutStats() const
+    {
+        std::lock_guard<std::mutex> lock(m_rxPlayoutStatsMutex);
+        RxPlayoutStats s = m_rxPlayoutStats;
+        s.lastFedMs = m_rxLastFedMs.load(std::memory_order_relaxed);
+        return s;
+    }
     int rxBufferSampleRate() const { return m_rxBufferSampleRate.load(); }
     int rxPlaybackQueuedMs() const
     {
@@ -1000,6 +1026,9 @@ private:
         quint64 lowWater = 0, fed = 0, written = 0, read = 0, callbacks = 0;
     };
     RxSinkHealth m_rxSinkHealthLast;
+    mutable std::mutex m_rxPlayoutStatsMutex;
+    std::atomic<qint64> m_rxLastFedMs{-1};   // stamped where frames are accepted
+    RxPlayoutStats m_rxPlayoutStats;
     QElapsedTimer m_rxSinkReportClock;
     int m_rxSinkReportTicks = 0;
     QElapsedTimer m_rxSinkRateClock;

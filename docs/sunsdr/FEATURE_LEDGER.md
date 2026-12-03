@@ -594,6 +594,70 @@ while NNR is on. An engaged NNR lights the DSP tab. GUI only: no backend,
 persistence or wire change. Owner: `VfoWidget.*`. Test:
 `gui_nested_lifetime_test` (`hostNnrRowInVfoDspTab`). Verified live on 2026-12-03 on both the SunSDR2 DX and the ANAN-7000DLE.
 
+## Network diagnostics link stats (v1.0.1+)
+
+The status-bar Network field and Network Diagnostics read "Off" with flat
+charts on SunSDR because the backend never published
+`IRadioBackend::LinkStats`; `RadioModel::evaluateNetworkQuality()` returns
+early when no transport is measured. `SunSdrStream` now keeps session RX/TX
+byte totals (TX: RX-idle stream and `sendTxDatagram`; the native TX pacer's
+datagrams are added by the backend), accepted datagrams, sequence-gap loss and
+a one-second delivery-gap window (`LinkGapWindow`, the HL2 arithmetic), and
+emits them once a second from `sunsdr-rx`. `SunSdrBackend` mirrors them onto
+the main thread and publishes `linkStatsUpdated` every second from the first IQ
+frame until disconnect (`reported`, and `alive` when datagrams arrived since
+the previous tick). RTT stays -1 (not measured): the stream has no
+request/response exchange. Feeds the existing scorer, so sustained loss can
+engage the adaptive frame-rate throttle as on HL2/Flex. No wire change. Tests:
+`sunsdr_backend_test` (publication, gap/endpoint/TX bytes, five-datagram loss,
+silent link not alive, not reported after disconnect). Live check pending,
+including the heartbeat while keyed.
+
+Diagnostics then described these links with the Flex layout: five VITA-49
+category rows read "n/a", and Audio Playback read "Waiting for RX audio" with
+~1000 "underruns"/s that were the 1 ms fallback drain finding the
+already-drained intermediate buffer empty (by design on the arrival-driven
+PortAudio path). `LinkStats` now carries an optional per-stream breakdown
+(`LinkStream`: name, bytes, packets, lost or -1 when unsequenced), and the
+dialog relabels those rows with it. For any non-Flex backend the audio panel
+reads `AudioEngine::rxPlayoutStats()` instead: frames fed per second (24 kHz
+nominal), time since the last block, PortAudio output-ring fill and target,
+and ring starvations (partial + empty), with captions renamed to match (IQ
+arrival gap, ring starvations). Qt audio output shows "not measured on this
+output". Flex is unchanged.
+SunSDR rows: RX1 IQ, RX2 IQ (once it has carried IQ), Telemetry (unsequenced).
+`sunsdr_backend_test` checks the per-stream counts and loss. Live check pending.
+
+Transmit: `LinkStats::TxPath` is counted lock-free in the TX pacer thread
+(`TxPathCounters`) and published with the link tick (`TxPathPublisher`):
+keyed state, datagrams sent and per second against nominal, datagrams sent as
+silence because the TX audio queue was empty, late restarts (the pacer fell
+more than one packet behind and `advance*Deadline` resynchronised), worst send
+lateness in the last second, and send failures. Shown in a new Transmit panel
+in Network Diagnostics (non-Flex only). No wire change.
+SunSDR nominal is 195.3125 TX datagrams/s. Round trip: `SunSdrTransport`
+stamps the 2 s session keepalive (0x18) and state repeat (0x5A), already sent
+unacknowledged, and times a matching command reply within 1 s; RTT is published
+while a reply is under 6.5 s old, else -1. Nothing extra is sent. Whether the
+SunSDR2 DX answers these is unverified: the support log records the first
+measured round trip, or once that six probes went unanswered. Tests:
+`sunsdr_backend_test` (echoing fake radio: RTT timed; TX path measured,
+195.3/s nominal). Live check pending.
+
+Live, SunSDR2 DX, 2026-12-03: the radio does not answer the keepalive or state
+repeat ("no reply to 7 keepalive/state-repeat datagrams"), so RTT stays not
+measured on this radio. RX at 23.9 kHz with 0 ring starvations and 0 IQ lost;
+TX audio held 24 kHz through each key-down, 2-4 silence-padded packets at key
+start, worst send lateness 422 us. The same session showed the throttle reach
+Poor across a MOX: while keyed only telemetry reaches the IQ socket, so the gap
+window measured the handover, and at unkey a stale pre-key datagram consumed the
+explicit resync so the jump read as 30657 lost datagrams. Fixed: a receiver
+silent for more than 250 ms resyncs on its next datagram instead of counting the
+jump as loss (`SunSdrStream::kStreamPauseResyncMs`; `sunsdr_stream_test`), and
+`LinkStats::rxPaused` (keyed plus 2.5 s) keeps the scorer from judging the link
+by delivery jitter while the stream is handed to TX; diagnostics show "paused
+(TX)" for the IQ timing rows then. Live re-check pending.
+
 ## Consistent RX spectrum units (26.9.3.6)
 
 RX spectrum and waterfall now use shared `HostSpectrumCalibration` to convert

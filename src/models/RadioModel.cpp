@@ -1868,6 +1868,19 @@ void RadioModel::applyBackendLinkStats(const IRadioBackend::LinkStats& stats)
 
     const bool first = !m_linkStats.reported;
     m_linkStats = stats;
+    // TX audio feed rate over the same one-second tick.
+    if (first) {
+        m_txAudioFeed = {};
+        m_txAudioFramesAtTick = 0;
+        m_txAudioRateClock.start();
+    } else {
+        const qint64 ms = m_txAudioRateClock.restart();
+        if (ms > 0) {
+            m_txAudioFeed.rateHz = static_cast<double>(m_txAudioFeed.frames - m_txAudioFramesAtTick)
+                                   * 1000.0 / static_cast<double>(ms);
+        }
+    }
+    m_txAudioFramesAtTick = m_txAudioFeed.frames;
     // What this transport can MEASURE, latched separately from what it measured
     // this second. Sticky-once-true so a window that closes with no samples in
     // it does not flip a readout back to "not measured" mid-session, and read by
@@ -7901,7 +7914,10 @@ double RadioModel::networkQualityTargetScore(int pingMs) const
     // delivery-timing window yet: the getter clamps the seam's "not measured"
     // sentinel to 0 for the charts, and a 0 here is the best possible jitter —
     // a free pass on the first tick of every backend session.
-    if (hasLinkTiming()) {
+    // Not while a backend reports its RX stream handed to TX: the window then
+    // measures the key-down handover, not the network.
+    const bool rxPaused = usesBackendLinkStats() && m_linkStats.rxPaused;
+    if (hasLinkTiming() && !rxPaused) {
         const int jitterMs = audioPacketJitterMs();
         if (jitterMs >= poorJitterMs) {
             score = std::min(score, 42.0);
@@ -8567,8 +8583,12 @@ void RadioModel::setTxAudioMonitor(bool on)
 void RadioModel::submitTxAudio(const QByteArray& int16Stereo, int sampleRateHz,
                                bool clientLeveled)
 {
-    if (m_backend)
+    if (m_backend) {
         m_backend->submitTxAudio(int16Stereo, sampleRateHz, clientLeveled);
+        // int16 stereo: four bytes a frame.
+        m_txAudioFeed.frames += static_cast<quint64>(int16Stereo.size() / 4);
+        m_txAudioFeed.lastMs = QDateTime::currentMSecsSinceEpoch();
+    }
 }
 
 bool RadioModel::sendCommand(const QString& cmd)
