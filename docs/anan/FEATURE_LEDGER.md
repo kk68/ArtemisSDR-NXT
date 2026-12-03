@@ -227,6 +227,16 @@ ANAN nominal is 800 DUC datagrams/s. RTT stays not measured: Protocol 2 has
 no replies. Tests: `anan_backend_test` keys MOX on loopback with no TX audio
 and checks ~800/s, lateness, and silence-padded packets. Live check pending.
 
+Live, ANAN-7000DLE (FW 2.2.3), 2026-12-03: Network Excellent with no throttle
+across MOX (the DDC stream keeps flowing while keyed). RX speaker 24.0 kHz, 0
+ring starvations, 0 IQ lost, 1 ms worst IQ gap. TX audio 24.1 kHz while keyed,
+6-7 silence-padded DUC packets per session (at key-down), worst send lateness
+1.2-1.5 ms against the 1.25 ms DUC period. The pacer restarts its schedule only
+past two periods (2.5 ms, `advanceDucDeadline`); below that a late packet is
+followed immediately by the next, a two-packet burst the radio's DUC buffer
+absorbs. Late Restarts in the Transmit panel is the count to watch on long MOX. While keyed the RX speaker path is still fed at 24 kHz (silence, or MON)
+with an empty output ring; Audio Health labels it "TX: silenced / MON".
+
 ## Consistent RX spectrum units (26.9.3.6)
 
 RX spectrum and waterfall now use shared `HostSpectrumCalibration` to convert

@@ -4145,10 +4145,23 @@ void NetworkDiagnosticsDialog::updateLocalAudioTable(const NetworkDiagnosticsSam
     table->setItem(0, 0, makeItem(QStringLiteral("RX speaker")));
     const IRadioBackend::LinkStats::TxPath tx = m_model->linkTx();
     const QStringList slices = audibleSliceLabels(m_model);
-    table->setItem(0, 1, makeItem(slices.isEmpty()
-        ? QStringLiteral("Local demod, all slices muted")
-        : QStringLiteral("Local demod, slice %1").arg(slices.join(QStringLiteral(", ")))));
-    table->setItem(0, 2, makeItem(QStringLiteral("f32 stereo 24k")));
+    // While keyed a radio either stops its RX stream (SunSDR: nothing fed)
+    // or keeps demodulating but silences the speaker path, which then carries
+    // zeros or the TX monitor (ANAN: still fed at 24 kHz, ring empty).
+    const bool rxSilencedKeyed = tx.keyed && p.fedRateHz > 0.0;
+    QTableWidgetItem* rxSource = rxSilencedKeyed
+        ? makeItem(QStringLiteral("TX: silenced / MON"), QColor("#f2994a"))
+        : makeItem(slices.isEmpty() ? QStringLiteral("Demod · muted")
+                                    : QStringLiteral("Demod · %1").arg(slices.join(QStringLiteral(","))));
+    rxSource->setToolTip(rxSilencedKeyed
+        ? QStringLiteral("Keyed: the receiver keeps running but its audio is silenced; the speaker "
+                         "path carries silence, or the TX monitor when MON is on.")
+        : QStringLiteral("Receive audio demodulated in this application from the radio's IQ; "
+                         "unmuted slices: %1").arg(slices.isEmpty() ? QStringLiteral("none")
+                                                                    : slices.join(QStringLiteral(", "))));
+    table->setItem(0, 1, rxSource);
+    table->setItem(0, 2, makeItem(QStringLiteral("f32 24k")));
+    table->item(0, 2)->setToolTip(QStringLiteral("float32 stereo, 24 kHz"));
     table->setItem(0, 3, (tx.keyed && p.fedRateHz <= 0.0)
         ? makeItem(QStringLiteral("paused (TX)"), dim)
         : makeNumber(formatFeedRate(p.fedRateHz),
@@ -4170,10 +4183,13 @@ void NetworkDiagnosticsDialog::updateLocalAudioTable(const NetworkDiagnosticsSam
     // TX audio
     const RadioModel::TxAudioFeed feed = m_model->txAudioFeed();
     table->setItem(1, 0, makeItem(QStringLiteral("TX audio")));
-    table->setItem(1, 1, makeItem(tx.keyed ? QStringLiteral("Mic → modulator, TRANSMITTING")
-                                           : QStringLiteral("Mic → modulator, not keyed"),
+    table->setItem(1, 1, makeItem(tx.keyed ? QStringLiteral("Mic → mod · TX")
+                                           : QStringLiteral("Mic → mod · idle"),
                                   tx.keyed ? QColor("#f2994a") : dim));
-    table->setItem(1, 2, makeItem(QStringLiteral("i16 stereo 24k → IQ")));
+    table->item(1, 1)->setToolTip(QStringLiteral(
+        "Microphone/PC audio into this application's TX modulator, which turns it into TX IQ."));
+    table->setItem(1, 2, makeItem(QStringLiteral("i16 24k → IQ")));
+    table->item(1, 2)->setToolTip(QStringLiteral("int16 stereo, 24 kHz, modulated to TX IQ"));
     table->setItem(1, 3, makeNumber(feed.rateHz > 0.0 ? formatFeedRate(feed.rateHz)
                                                        : QStringLiteral("idle"),
                                     tx.keyed && feed.rateHz < AudioEngine::DEFAULT_SAMPLE_RATE * 0.95));
