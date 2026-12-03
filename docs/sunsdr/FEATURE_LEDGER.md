@@ -656,7 +656,10 @@ silent for more than 250 ms resyncs on its next datagram instead of counting the
 jump as loss (`SunSdrStream::kStreamPauseResyncMs`; `sunsdr_stream_test`), and
 `LinkStats::rxPaused` (keyed plus 2.5 s) keeps the scorer from judging the link
 by delivery jitter while the stream is handed to TX; diagnostics show "paused
-(TX)" for the IQ timing rows then. Live re-check pending.
+(TX)" for the IQ timing rows then. Live re-check, SunSDR2 DX, 2026-12-03
+12:18-12:21: two MOX periods (13 s, 12 s) with no adaptive-throttle engagement,
+"missing RX1/RX2 0/0" at unkey, Audio Health "paused (TX)" for RX rate and gap,
+TX audio 23.9 kHz, 2 silence-padded packets, worst send lateness 819 us.
 
 ## Consistent RX spectrum units (26.9.3.6)
 
