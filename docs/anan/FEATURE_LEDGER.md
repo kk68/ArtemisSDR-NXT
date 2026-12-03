@@ -175,7 +175,7 @@ launcher lights when the slice NNR or an existing audio NR stage is enabled.
 The GUI, ANAN backend, SunSDR backend, and shared blanker tests passed; live
 listening validation remains pending.
 
-## NNR in the VFO DSP tab (v1.0.1+)
+## NNR in the VFO DSP tab (v1.0.2)
 
 The VFO DSP tab gains a full-width NNR row (toggle, level slider, value) on its
 own grid row between the receive-DSP toggles and the ADSP / ArtemisVoice
@@ -186,7 +186,7 @@ while NNR is on. An engaged NNR lights the DSP tab. GUI only: no backend,
 persistence or wire change. Owner: `VfoWidget.*`. Test:
 `gui_nested_lifetime_test` (`hostNnrRowInVfoDspTab`). Verified live on 2026-12-03 on both the SunSDR2 DX and the ANAN-7000DLE.
 
-## Network diagnostics link stats (v1.0.1+)
+## Network diagnostics link stats (v1.0.2)
 
 ANAN read "Off" in the status-bar Network field and Network Diagnostics: the
 backend never published `IRadioBackend::LinkStats`. `AnanClient` now counts

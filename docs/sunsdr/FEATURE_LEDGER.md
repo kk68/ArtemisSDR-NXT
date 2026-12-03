@@ -583,7 +583,7 @@ Verification: `gui_nested_lifetime_test`, `sunsdr_backend_test`,
 NNR control state, VFO visibility, NB restore/clamping, and live backend setters
 against a loopback fake radio. Physical-radio listening checks remain pending.
 
-## NNR in the VFO DSP tab (v1.0.1+)
+## NNR in the VFO DSP tab (v1.0.2)
 
 The VFO DSP tab gains a full-width NNR row (toggle, level slider, value) on its
 own grid row between the receive-DSP toggles and the ADSP / ArtemisVoice
@@ -594,7 +594,7 @@ while NNR is on. An engaged NNR lights the DSP tab. GUI only: no backend,
 persistence or wire change. Owner: `VfoWidget.*`. Test:
 `gui_nested_lifetime_test` (`hostNnrRowInVfoDspTab`). Verified live on 2026-12-03 on both the SunSDR2 DX and the ANAN-7000DLE.
 
-## Network diagnostics link stats (v1.0.1+)
+## Network diagnostics link stats (v1.0.2)
 
 The status-bar Network field and Network Diagnostics read "Off" with flat
 charts on SunSDR because the backend never published

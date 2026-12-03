@@ -3,6 +3,34 @@
 All notable changes to ArtemisSDR-NXT are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.0.2] — 2026-12-03
+
+### Added
+- **NNR in the VFO DSP tab.** On radios with host noise reduction (SunSDR2 DX,
+  ANAN) the neural noise reducer's toggle and level sit on their own row above
+  ADSP, in sync with the ADSP control. Verified live on both radios.
+- **Network Diagnostics for SunSDR2 DX and ANAN.** These read "Off" with flat
+  charts before. Now:
+  - Link quality, packet loss and arrival gap/jitter from the radio's own
+    streams, listed by name (RX1/RX2 IQ and Telemetry on SunSDR; each DDC,
+    Status and Mic on ANAN). Latency stays "not measured": neither radio
+    answers a packet that could be timed (confirmed on the SunSDR2 DX).
+  - Audio Playback and Audio Health describe local demodulation: fed rate,
+    PortAudio output ring and real starvations, with an RX speaker row and a
+    TX audio row, and RX vs TX (keyed) rate charts.
+  - A **Transmit** panel: TX packet rate against nominal (SunSDR 195.3/s,
+    ANAN 800/s), packets sent as silence because TX audio ran dry, late
+    schedule restarts, worst send lateness and send failures.
+
+### Fixed
+- Audio Playback showed about 1000 "underruns" a second on SunSDR and ANAN.
+  That counter counted the 1 ms fallback timer finding an already-drained
+  buffer, not dropouts; real output-ring starvations are shown instead.
+- SunSDR: a MOX could drive the network rating to Poor and engage the
+  frame-rate throttle, by scoring the TX handover pause as jitter and the
+  sequence jump at unkey as tens of thousands of lost packets. Verified fixed
+  live.
+
 ## [1.0.1] — 2026-12-01
 
 ### Added

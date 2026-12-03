@@ -2,7 +2,7 @@
 
 *Open source. Native protocols. One app for SunSDR2, ANAN and more.*
 
-**Current version: v1.0.1**
+**Current version: v1.0.2**
 
 ⬇️ [**Download Latest Release**](https://github.com/kk68/ArtemisSDR-NXT/releases/latest)  ·  📘 [**Quick Start Guide**](START_HERE.md)  ·  📝 [What's new](CHANGELOG.md)  ·  💬 [Discussions](https://github.com/kk68/ArtemisSDR-NXT/discussions)  ·  🐛 [Issues](https://github.com/kk68/ArtemisSDR-NXT/issues)
 
@@ -20,6 +20,15 @@ ArtemisSDR-NXT is maintained by Kosta Kanchev (K0KOZ). It is based on
 client by Jeremy (KK7GWY) and the AetherSDR contributors, and is released under
 the GPL v3. It is the C++ successor to K0KOZ's Thetis-based
 [ArtemisSDR](https://github.com/kk68/ArtemisSDR).
+
+### What's new in v1.0.2
+
+- **NNR in the VFO**: the neural noise reducer's on/off and level now sit in
+  the VFO DSP tab on SunSDR2 DX and ANAN, no ADSP trip needed.
+- **Network Diagnostics for SunSDR2 DX and ANAN**: link quality, packet loss
+  per stream, real speaker playout (rate, output ring, starvations), and a new
+  Transmit panel (TX packet rate, silence-padded packets, send lateness).
+  Audio Health shows RX and TX audio side by side.
 
 ### What's new in v1.0.1
 
