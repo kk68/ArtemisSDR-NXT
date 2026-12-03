@@ -234,7 +234,19 @@ ring starvations, 0 IQ lost, 1 ms worst IQ gap. TX audio 24.1 kHz while keyed,
 1.2-1.5 ms against the 1.25 ms DUC period. The pacer restarts its schedule only
 past two periods (2.5 ms, `advanceDucDeadline`); below that a late packet is
 followed immediately by the next, a two-packet burst the radio's DUC buffer
-absorbs. Late Restarts in the Transmit panel is the count to watch on long MOX. While keyed the RX speaker path is still fed at 24 kHz (silence, or MON)
+absorbs. Late Restarts in the Transmit panel is the count to watch on long MOX.
+
+Round trip by ICMP echo (v1.0.2): `IcmpPinger` sends one 32-byte echo
+per second to the radio's address from a worker thread (Windows
+`IcmpSendEcho`, no privileges needed) and times the reply with the steady
+clock, so a LAN radio reads e.g. 0.31 ms instead of "< 1 ms". The echo is
+answered by the radio's network stack, outside its SDR protocol; nothing in
+that protocol changes. `LinkStats` carries `rttUs`/`rttMaxUs` beside `rttMs`;
+a reply older than 3.5 s publishes -1. Other platforms, or a radio or path
+that blocks ICMP, keep "not measured", and the support log says once that five
+echoes went unanswered. Pre-check 2026-12-03: both bench radios answer ping in
+under 1 ms. Tests: `sunsdr_backend_test` and `anan_backend_test` time loopback
+echoes on Windows. Live check pending. While keyed the RX speaker path is still fed at 24 kHz (silence, or MON)
 with an empty output ring; Audio Health labels it "TX: silenced / MON".
 
 ## Consistent RX spectrum units (26.9.3.6)

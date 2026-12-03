@@ -1347,10 +1347,16 @@ int main(int argc, char** argv)
                   && before.gapMs >= 0 && before.gapMaxMs >= before.gapMs
                   && before.txBytes > 0 && !before.localEndpoint.isEmpty(),
               "link stats: packets, delivery gap, idle TX bytes and endpoint");
-        // The fake radio echoes every control datagram, so the 2 s keepalive
-        // is "answered" and its round trip is timed passively.
-        check(before.rttMs >= 0 && before.rttMs < 100,
-              "link stats: keepalive reply timed as the round trip");
+        // Round trip by ICMP echo to the radio's address (loopback here).
+        // Windows answers loopback ping; elsewhere the pinger is unsupported.
+#ifdef Q_OS_WIN
+        check(before.rttUs >= 0 && before.rttUs < 100000 && before.rttMs >= 0
+                  && before.rttMaxUs >= before.rttUs,
+              "link stats: ICMP echo round trip measured in microseconds");
+#else
+        check(before.rttMs == -1 && before.rttUs == -1,
+              "link stats: no ICMP pinger on this platform, RTT not measured");
+#endif
         check(before.tx.measured && !before.tx.keyed
                   && std::abs(before.tx.nominalPacketsPerSecond - 195.3125) < 1e-6
                   && (radio.txArrivalNs.isEmpty() || before.tx.packets > 0)

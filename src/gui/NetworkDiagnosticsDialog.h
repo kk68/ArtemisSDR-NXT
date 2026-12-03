@@ -34,6 +34,7 @@ class TciServer;
 struct NetworkDiagnosticsSample {
     qint64 timestampMs{0};
     int    rttMs{0};
+    double rttMsFine{-1.0};   // sub-millisecond RTT when the backend times it
     int    audioGapMs{0};
     int    audioJitterMs{0};
     double rxKbps{0.0};

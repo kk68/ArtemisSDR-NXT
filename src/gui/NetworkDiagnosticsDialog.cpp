@@ -2842,6 +2842,8 @@ void NetworkDiagnosticsHistory::sampleNow()
     // -1 means "this transport has no round trip to time", so the trace can be
     // omitted rather than drawn as a flat 0 ms line. See the latency series.
     sample.rttMs = m_model->hasLinkRtt() ? m_model->lastPingRtt() : -1;
+    if (m_model->linkRttUs() >= 0)
+        sample.rttMsFine = m_model->linkRttUs() / 1000.0;
 
     static constexpr PanadapterStream::StreamCategory cats[] = {
         PanadapterStream::CatAudio, PanadapterStream::CatFFT,
@@ -3058,6 +3060,7 @@ void NetworkDiagnosticsHistory::pruneSamples(qint64 nowMs)
             bucket.meterKbps = mergeAverage(bucket.meterKbps, sample.meterKbps, bucketSampleCount);
             bucket.daxKbps = mergeAverage(bucket.daxKbps, sample.daxKbps, bucketSampleCount);
             bucket.rttMs = std::max(bucket.rttMs, sample.rttMs);
+            bucket.rttMsFine = std::max(bucket.rttMsFine, sample.rttMsFine);
             bucket.audioGapMs = std::max(bucket.audioGapMs, sample.audioGapMs);
             bucket.audioJitterMs = std::max(bucket.audioJitterMs, sample.audioJitterMs);
             bucket.packetLossPct = std::max(bucket.packetLossPct, sample.packetLossPct);
@@ -3368,17 +3371,26 @@ void NetworkDiagnosticsDialog::refresh()
     // can display — from a measurement nothing ever took. Say so instead.
     const bool haveRtt = m_model->hasLinkRtt();
     const int rtt = m_model->lastPingRtt();
-    const QString rttText = haveRtt
-        ? (rtt < 1 ? QStringLiteral("< 1 ms") : QStringLiteral("%1 ms").arg(rtt))
-        : kNotMeasuredOnLink;
+    // A backend that times its round trip in microseconds (ICMP echo) gets
+    // two decimals: a LAN radio answers well inside one millisecond.
+    auto fineMs = [](int us) {
+        return us < 10000 ? QStringLiteral("%1 ms").arg(us / 1000.0, 0, 'f', 2)
+                          : QStringLiteral("%1 ms").arg(us / 1000);
+    };
+    const int rttUs = m_model->linkRttUs();
+    const QString rttText = !haveRtt ? kNotMeasuredOnLink
+        : rttUs >= 0 ? fineMs(rttUs)
+        : (rtt < 1 ? QStringLiteral("< 1 ms") : QStringLiteral("%1 ms").arg(rtt));
     m_rttLabel->setText(rttText);
     m_overviewStatusValue->setText(m_model->networkQuality());
     m_overviewLatencyValue->setText(haveRtt ? rttText : QStringLiteral("n/a"));
 
     const int maxRtt = m_model->maxPingRtt();
+    const int maxRttUs = m_model->linkRttMaxUs();
     m_maxRttLabel->setText(
-        haveRtt ? (maxRtt < 1 ? QStringLiteral("< 1 ms") : QStringLiteral("%1 ms").arg(maxRtt))
-                : kNotMeasuredOnLink);
+        !haveRtt ? kNotMeasuredOnLink
+        : maxRttUs >= 0 ? fineMs(maxRttUs)
+        : (maxRtt < 1 ? QStringLiteral("< 1 ms") : QStringLiteral("%1 ms").arg(maxRtt)));
 
     // Per-category rates
     static constexpr PanadapterStream::StreamCategory cats[] = {
@@ -3770,7 +3782,9 @@ void NetworkDiagnosticsDialog::updateCharts()
     // already shows, and the more believable of the two because it is drawn.
     QVector<TimeSeriesGraphWidget::Series> latencySeries;
     if (m_model->hasLinkRtt()) {
-        latencySeries.push_back(buildSeriesWithUnit("RTT", QColor("#00b4d8"), " ms", [](const NetworkDiagnosticsSample& s) { return static_cast<double>(s.rttMs); }));
+        latencySeries.push_back(buildSeriesWithUnit("RTT", QColor("#00b4d8"), " ms", [](const NetworkDiagnosticsSample& s) {
+            return s.rttMsFine >= 0.0 ? s.rttMsFine : static_cast<double>(s.rttMs);
+        }));
     }
     latencySeries.push_back(buildSeriesWithUnit("Arrival gap", QColor("#f2c94c"), " ms", [](const NetworkDiagnosticsSample& s) { return static_cast<double>(s.audioGapMs); }));
     latencySeries.push_back(buildSeriesWithUnit("Jitter", QColor("#eb5757"), " ms", [](const NetworkDiagnosticsSample& s) { return static_cast<double>(s.audioJitterMs); }));

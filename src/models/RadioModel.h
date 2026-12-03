@@ -2191,6 +2191,10 @@ public:
     bool    hasLocalRxAudio() const { return usesBackendLinkStats(); }
     // The backend's RX stream is handed to TX (keyed or just unkeyed).
     bool    linkRxPaused() const { return usesBackendLinkStats() && m_linkStats.rxPaused; }
+    // Backend round trip at microsecond resolution (ICMP echo); -1 when the
+    // transport does not time it that finely or has no current reply.
+    int     linkRttUs() const { return usesBackendLinkStats() ? m_linkStats.rttUs : -1; }
+    int     linkRttMaxUs() const { return usesBackendLinkStats() ? m_linkStats.rttMaxUs : -1; }
     // Transmit-path health from the backend's TX pacer; measured=false on Flex
     // and on a backend that does not count its TX path.
     IRadioBackend::LinkStats::TxPath linkTx() const

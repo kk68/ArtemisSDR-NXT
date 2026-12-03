@@ -25,9 +25,10 @@ the GPL v3. It is the C++ successor to K0KOZ's Thetis-based
 
 - **NNR in the VFO**: the neural noise reducer's on/off and level now sit in
   the VFO DSP tab on SunSDR2 DX and ANAN, no ADSP trip needed.
-- **Network Diagnostics for SunSDR2 DX and ANAN**: link quality, packet loss
-  per stream, real speaker playout (rate, output ring, starvations), and a new
-  Transmit panel (TX packet rate, silence-padded packets, send lateness).
+- **Network Diagnostics for SunSDR2 DX and ANAN**: link quality, latency (by
+  ping, to the microsecond), packet loss per stream, real speaker playout
+  (rate, output ring, starvations), and a new Transmit panel (TX packet rate,
+  silence-padded packets, send lateness).
   Audio Health shows RX and TX audio side by side.
 
 ### What's new in v1.0.1

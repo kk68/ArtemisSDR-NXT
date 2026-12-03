@@ -1185,6 +1185,7 @@ void SunSdrBackend::openSession(const RadioConnectRequest& request)
     // RadioModel clears its markers on disconnect, so publishInitialState()
     // reports every record again. IDs continue increasing and never recycle.
     const QHostAddress address(request.host);
+    m_radioIpv4 = address.toIPv4Address();
     const quint16 controlPort = request.port == 0 ? kControlPort : request.port;
     const quint16 streamLocalPort = request.params.value(
         QStringLiteral("sunsdr.streamLocalPort"), kStreamPort).value<quint16>();
@@ -1217,6 +1218,7 @@ void SunSdrBackend::openSession(const RadioConnectRequest& request)
                     m_rttNoReplyLogged = false;
                     m_rttFirstLogged = false;
                     m_lastKeyedClock.invalidate();
+                    m_pinger.start(m_radioIpv4);
                     m_linkStatsTimer->start();
                     emit connected();
                     publishInitialState();
@@ -1386,20 +1388,23 @@ void SunSdrBackend::publishLinkStats()
     s.alive = m_connected && m_link.rxPackets != m_linkRxPacketsAtLastTick;
     m_linkRxPacketsAtLastTick = m_link.rxPackets;
 
-    // Round trip: timed passively from the 2 s session keepalive (see
-    // SunSdrTransport::lastRoundTripMs). A reply older than three keepalives
-    // is not a current measurement.
-    const qint64 rttAge = m_control.lastRoundTripAgeMs();
-    s.rttMs = (rttAge >= 0 && rttAge < 6500) ? m_control.lastRoundTripMs() : -1;
-    if (s.rttMs >= 0 && !m_rttFirstLogged) {
+    // Round trip by ICMP echo (IcmpPinger). The radio's own protocol has
+    // nothing to time: it does not answer the keepalive or state repeat
+    // (confirmed live, 2026-12-03). A reply older than three echoes is not a
+    // current measurement.
+    const qint64 rttAge = m_pinger.lastReplyAgeMs();
+    const bool rttCurrent = rttAge >= 0 && rttAge < 3 * IcmpPinger::kIntervalMs + 500;
+    s.rttUs = rttCurrent ? m_pinger.lastRttUs() : -1;
+    s.rttMaxUs = m_pinger.maxRttUs();
+    s.rttMs = s.rttUs >= 0 ? (s.rttUs + 500) / 1000 : -1;
+    if (s.rttUs >= 0 && !m_rttFirstLogged) {
         m_rttFirstLogged = true;
-        qCInfo(lcSunSdrRx) << "SunSDR control: keepalive answered, round trip"
-                           << s.rttMs << "ms";
-    } else if (!m_rttNoReplyLogged && m_control.roundTripReplies() == 0
-               && m_control.roundTripProbes() >= 6) {
+        qCInfo(lcSunSdrRx) << "SunSDR link: ICMP echo answered, round trip" << s.rttUs << "us";
+    } else if (!m_rttNoReplyLogged && IcmpPinger::supported() && m_pinger.replies() == 0
+               && m_pinger.sent() >= 5) {
         m_rttNoReplyLogged = true;
-        qCInfo(lcSunSdrRx) << "SunSDR control: no reply to" << m_control.roundTripProbes()
-                           << "keepalive/state-repeat datagrams; round trip not measurable";
+        qCInfo(lcSunSdrRx) << "SunSDR link: no reply to" << m_pinger.sent()
+                           << "ICMP echoes; round trip not measurable";
     }
 
     // While keyed the radio sends only telemetry on this socket, and the
@@ -1414,6 +1419,8 @@ void SunSdrBackend::publishLinkStats()
     // 1e5 / 512 = 195.3125 TX IQ datagrams per second (5.12 ms each).
     s.tx = m_txPathPublisher.snapshot(m_txPath, keyedNow, 100000.0 / 512.0);
     m_link.rttMs = s.rttMs;
+    m_link.rttUs = s.rttUs;
+    m_link.rttMaxUs = s.rttMaxUs;
     m_link.tx = s.tx;
     m_link.rxPaused = s.rxPaused;
     emit linkStatsUpdated(s);
@@ -1445,6 +1452,7 @@ void SunSdrBackend::disconnectRadio()
     m_firstIqTimer->stop();
     m_sessionKeepaliveTimer->stop();
     m_linkStatsTimer->stop();
+    m_pinger.stop();
     m_hardwarePttActive = false;
     if (m_dspSetupInFlight.load(std::memory_order_acquire)) {
         // The chains are still being prepared: no socket is open and nothing

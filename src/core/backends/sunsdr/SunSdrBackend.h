@@ -2,6 +2,7 @@
 
 #include "core/backends/IRadioBackend.h"
 #include "core/backends/TxPathCounters.h"
+#include "core/backends/IcmpPinger.h"
 #include "core/backends/hl2/Hl2RxDsp.h"
 #include "core/backends/hl2/Hl2Spectrum.h"
 #include "core/backends/StepAttenuatorController.h"
@@ -289,8 +290,12 @@ private:
     // TX pacer health (packets, silence padding, lateness, send failures).
     TxPathCounters m_txPath;
     TxPathPublisher m_txPathPublisher;
-    bool m_rttNoReplyLogged = false;
     QElapsedTimer m_lastKeyedClock;   // restarted on every tick spent keyed
+    // Network round trip by ICMP echo: the radio answers nothing in its own
+    // protocol that could be timed (keepalive and state repeat included).
+    IcmpPinger m_pinger;
+    quint32 m_radioIpv4 = 0;
+    bool m_rttNoReplyLogged = false;
     bool m_rttFirstLogged = false;
     std::unique_ptr<QTimer> m_txSpectrumTimer;
     std::unique_ptr<QTimer> m_rx2TopologyTimer;

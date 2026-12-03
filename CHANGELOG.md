@@ -13,8 +13,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   charts before. Now:
   - Link quality, packet loss and arrival gap/jitter from the radio's own
     streams, listed by name (RX1/RX2 IQ and Telemetry on SunSDR; each DDC,
-    Status and Mic on ANAN). Latency stays "not measured": neither radio
-    answers a packet that could be timed (confirmed on the SunSDR2 DX).
+    Status and Mic on ANAN).
+  - **Latency** by ICMP echo (what `ping` measures), once a second, timed to
+    the microsecond, since neither radio's own protocol answers anything that
+    could be timed. Both bench radios answer in well under 1 ms. A radio or
+    network that blocks ping shows "not measured".
   - Audio Playback and Audio Health describe local demodulation: fed rate,
     PortAudio output ring and real starvations, with an RX speaker row and a
     TX audio row, and RX vs TX (keyed) rate charts.

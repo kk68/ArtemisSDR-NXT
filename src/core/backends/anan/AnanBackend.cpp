@@ -150,7 +150,7 @@ AnanBackend::AnanBackend(QObject* parent)
         m_link.txBytes = c.txBytes;
         m_link.rxPackets = c.rxPackets;
         m_link.rxPacketsLost = c.rxPacketsLost;
-        m_link.rttMs = c.rttMs;
+        // rttMs is owned by publishLinkStats(): ICMP echo times it.
         m_link.gapMs = c.gapMs;
         m_link.gapMaxMs = c.gapMaxMs;
         m_link.jitterMs = c.jitterMs;
@@ -831,6 +831,7 @@ void AnanBackend::connectRadio(const RadioConnectRequest& request)
         return;
     }
     const QHostAddress address(request.host);
+    m_radioIpv4 = address.toIPv4Address();
     if (address.isNull()) {
         emit connectionError(QStringLiteral("ANAN: '%1' is not an IPv4 address").arg(request.host));
         return;
@@ -914,6 +915,9 @@ void AnanBackend::onFirstIq()
     m_linkRxPacketsAtLastTick = 0;
     m_txPath.reset();
     m_txPathPublisher.reset();
+    m_rttFirstLogged = false;
+    m_rttNoReplyLogged = false;
+    m_pinger.start(m_radioIpv4);
     m_linkStatsTimer->start();
     emit connected();
     publishInitialState();
@@ -929,6 +933,25 @@ void AnanBackend::publishLinkStats()
     // since the last tick. Status frames keep flowing while keyed.
     s.alive = m_connected && m_link.rxPackets != m_linkRxPacketsAtLastTick;
     m_linkRxPacketsAtLastTick = m_link.rxPackets;
+    // Round trip by ICMP echo (IcmpPinger); a reply older than three echoes
+    // is not a current measurement.
+    const qint64 rttAge = m_pinger.lastReplyAgeMs();
+    const bool rttCurrent = rttAge >= 0 && rttAge < 3 * IcmpPinger::kIntervalMs + 500;
+    s.rttUs = rttCurrent ? m_pinger.lastRttUs() : -1;
+    s.rttMaxUs = m_pinger.maxRttUs();
+    s.rttMs = s.rttUs >= 0 ? (s.rttUs + 500) / 1000 : -1;
+    if (s.rttUs >= 0 && !m_rttFirstLogged) {
+        m_rttFirstLogged = true;
+        qCInfo(lcAnan) << "ANAN link: ICMP echo answered, round trip" << s.rttUs << "us";
+    } else if (!m_rttNoReplyLogged && IcmpPinger::supported() && m_pinger.replies() == 0
+               && m_pinger.sent() >= 5) {
+        m_rttNoReplyLogged = true;
+        qCInfo(lcAnan) << "ANAN link: no reply to" << m_pinger.sent()
+                       << "ICMP echoes; round trip not measurable";
+    }
+    m_link.rttMs = s.rttMs;
+    m_link.rttUs = s.rttUs;
+    m_link.rttMaxUs = s.rttMaxUs;
     // 192000 / 240 = 800 DUC datagrams per second (1.25 ms each).
     s.tx = m_txPathPublisher.snapshot(m_txPath, txSessionState() != TxSessionState::Rx,
                                       static_cast<double>(kDucRateHz) / kDucSamplesPerPacket);
@@ -974,6 +997,7 @@ void AnanBackend::disconnectRadio()
     m_rxEnabled.store(false, std::memory_order_release);
     m_connected = false;
     m_linkStatsTimer->stop();
+    m_pinger.stop();
     publishOverload();
     QMetaObject::invokeMethod(m_client.get(), [client = m_client.get()]() {
         client->close();   // one run=0 frame, then silence

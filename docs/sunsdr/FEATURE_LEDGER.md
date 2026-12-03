@@ -661,6 +661,20 @@ by delivery jitter while the stream is handed to TX; diagnostics show "paused
 "missing RX1/RX2 0/0" at unkey, Audio Health "paused (TX)" for RX rate and gap,
 TX audio 23.9 kHz, 2 silence-padded packets, worst send lateness 819 us.
 
+The passive keepalive/state-repeat timing is removed (`SunSdrTransport` is back
+to its v1.0.1 form): the radio never answered it.
+Round trip by ICMP echo (v1.0.2): `IcmpPinger` sends one 32-byte echo
+per second to the radio's address from a worker thread (Windows
+`IcmpSendEcho`, no privileges needed) and times the reply with the steady
+clock, so a LAN radio reads e.g. 0.31 ms instead of "< 1 ms". The echo is
+answered by the radio's network stack, outside its SDR protocol; nothing in
+that protocol changes. `LinkStats` carries `rttUs`/`rttMaxUs` beside `rttMs`;
+a reply older than 3.5 s publishes -1. Other platforms, or a radio or path
+that blocks ICMP, keep "not measured", and the support log says once that five
+echoes went unanswered. Pre-check 2026-12-03: both bench radios answer ping in
+under 1 ms. Tests: `sunsdr_backend_test` and `anan_backend_test` time loopback
+echoes on Windows. Live check pending.
+
 ## Consistent RX spectrum units (26.9.3.6)
 
 RX spectrum and waterfall now use shared `HostSpectrumCalibration` to convert

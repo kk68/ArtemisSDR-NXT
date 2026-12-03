@@ -26,6 +26,7 @@
 
 #include "core/backends/IRadioBackend.h"
 #include "core/backends/TxPathCounters.h"
+#include "core/backends/IcmpPinger.h"
 #include "core/backends/anan/AnanClient.h"
 #include "core/backends/anan/AnanProtocol.h"
 #include "core/backends/anan/AnanTxDsp.h"
@@ -578,6 +579,11 @@ private:
     // TX pacer health for the diagnostics, cumulative across key-downs.
     TxPathCounters m_txPath;
     TxPathPublisher m_txPathPublisher;
+    // Network round trip by ICMP echo: Protocol 2 has no replies to time.
+    IcmpPinger m_pinger;
+    quint32 m_radioIpv4 = 0;
+    bool m_rttFirstLogged = false;
+    bool m_rttNoReplyLogged = false;
     bool m_txTuneActive = false;
     QElapsedTimer m_txMeterClock;
     QElapsedTimer m_txTelemetryLogClock;

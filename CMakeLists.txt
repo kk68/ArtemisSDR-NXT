@@ -658,6 +658,7 @@ set(CORE_SOURCES
     src/core/backends/sunsdr/SunSdrTxStream.cpp # TX IQ rate conversion and packet codec
     src/core/backends/sunsdr/SunSdrTxDsp.cpp # 48/96/192 kHz WDSP TXA pipeline
     src/core/backends/sunsdr/SunSdrTxSimulationBackend.cpp # structurally offline TX3 backend
+    src/core/backends/IcmpPinger.cpp # ICMP echo round trip for stream-only radios
     src/core/backends/sunsdr/SunSdrTransport.cpp # acknowledged SunSDR2 DX UDP control transport
     src/core/backends/sunsdr/SunSdrStream.cpp # validated SunSDR2 DX IQ ingress
     src/core/backends/sunsdr/SunSdrBackend.cpp # native RX-only SunSDR2 DX backend
@@ -2839,7 +2840,7 @@ if(ENABLE_DFNR)
         target_link_options(AetherSDR PRIVATE "/DELAYLOAD:deepfilter.dll")
     endif()
     if(WIN32)
-        target_link_libraries(aethercore PRIVATE ws2_32 bcrypt userenv ntdll)
+        target_link_libraries(aethercore PRIVATE ws2_32 bcrypt userenv ntdll iphlpapi)
     elseif(APPLE)
         # Rust runtime deps on macOS
         target_link_libraries(aethercore PRIVATE "-framework Security" "-framework CoreFoundation")

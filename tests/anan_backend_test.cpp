@@ -1255,10 +1255,20 @@ int main(int argc, char** argv)
         check(!ticks.isEmpty() && ticks.last().reported && ticks.last().alive,
               "link stats: published once a second, reported and alive while IQ flows");
         const IRadioBackend::LinkStats before = backend.linkStats();
-        check(before.reported && before.rxPackets > 0 && before.rttMs == -1
+        check(before.reported && before.rxPackets > 0
                   && before.gapMs >= 0 && before.gapMaxMs >= before.gapMs
                   && before.txBytes > 0 && !before.localEndpoint.isEmpty(),
-              "link stats: packets, delivery gap, TX bytes and endpoint; RTT not measured");
+              "link stats: packets, delivery gap, TX bytes and endpoint");
+        // Round trip by ICMP echo to the radio's address (loopback here).
+        // Windows answers loopback ping; elsewhere the pinger is unsupported.
+#ifdef Q_OS_WIN
+        check(before.rttUs >= 0 && before.rttUs < 100000 && before.rttMs >= 0
+                  && before.rttMaxUs >= before.rttUs,
+              "link stats: ICMP echo round trip measured in microseconds");
+#else
+        check(before.rttMs == -1 && before.rttUs == -1,
+              "link stats: no ICMP pinger on this platform, RTT not measured");
+#endif
         check(before.tx.measured && !before.tx.keyed
                   && std::abs(before.tx.nominalPacketsPerSecond - 800.0) < 1e-6
                   && before.tx.packets > 0 && before.tx.sendFailures == 0,

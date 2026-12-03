@@ -27,11 +27,6 @@ bool SunSdrTransport::open(const QHostAddress& radio, quint16 port)
     }
     m_radio = radio;
     m_port = port;
-    m_probeArmed = false;
-    m_lastRttMs = -1;
-    m_rttAge.invalidate();
-    m_probesSent = 0;
-    m_probeReplies = 0;
     return true;
 }
 
@@ -83,40 +78,7 @@ bool SunSdrTransport::sendUnacknowledged(Command command, std::uint32_t receiver
         return false;
     const QByteArray datagram(reinterpret_cast<const char*>(encoded.data()),
                               static_cast<qsizetype>(encoded.size()));
-    const bool sent = m_socket->writeDatagram(datagram, m_radio, m_port) == datagram.size();
-    if (sent && (command == Command::Keepalive || command == Command::StateRepeat))
-        armProbe(command);
-    return sent;
-}
-
-void SunSdrTransport::armProbe(Command command)
-{
-    // The keepalive goes out right after the state repeat; time the latest.
-    m_probeCommand = command;
-    m_probeArmed = true;
-    m_probeClock.start();
-    ++m_probesSent;
-}
-
-bool SunSdrTransport::consumeProbeReply(const QByteArray& data)
-{
-    if (!m_probeArmed)
-        return false;
-    if (m_probeClock.elapsed() > 1000) {
-        m_probeArmed = false;   // too late to be this probe's answer
-        return false;
-    }
-    const auto bytes = std::span<const std::uint8_t>(
-        reinterpret_cast<const std::uint8_t*>(data.constData()),
-        static_cast<std::size_t>(data.size()));
-    const std::optional<CommandReply> reply = decodeCommandReply(bytes);
-    if (!reply || reply->command != m_probeCommand)
-        return false;
-    m_lastRttMs = static_cast<int>((m_probeClock.nsecsElapsed() + 500'000) / 1'000'000);
-    m_rttAge.start();
-    m_probeArmed = false;
-    ++m_probeReplies;
-    return true;
+    return m_socket->writeDatagram(datagram, m_radio, m_port) == datagram.size();
 }
 
 bool SunSdrTransport::sendEncodedUnacknowledged(
@@ -153,13 +115,11 @@ void SunSdrTransport::onReadyRead()
 {
     while (m_socket->hasPendingDatagrams()) {
         const QNetworkDatagram datagram = m_socket->receiveDatagram();
-        if (datagram.senderAddress() != m_radio || datagram.senderPort() != m_port) {
+        if (!isPending() || datagram.senderAddress() != m_radio
+            || datagram.senderPort() != m_port) {
             continue;
         }
         const QByteArray data = datagram.data();
-        if (consumeProbeReply(data) || !isPending()) {
-            continue;
-        }
         const auto bytes = std::span<const std::uint8_t>(
             reinterpret_cast<const std::uint8_t*>(data.constData()),
             static_cast<std::size_t>(data.size()));

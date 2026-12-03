@@ -789,6 +789,12 @@ public:
         // exchange to time, so its RTT is genuinely unknown — printing "< 1 ms"
         // there would be the readout inventing a measurement it never took.
         int rttMs    = -1;
+        // The same round trip at microsecond resolution, and its session
+        // maximum, when the transport times it that finely (-1 otherwise).
+        // A LAN radio answers in a fraction of a millisecond, which rttMs
+        // can only call 0.
+        int rttUs    = -1;
+        int rttMaxUs = -1;
         int jitterMs = -1;
         int gapMs    = -1;
         int gapMaxMs = -1;
