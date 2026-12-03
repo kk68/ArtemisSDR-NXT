@@ -592,7 +592,7 @@ follows changes made elsewhere, shows only when the radio claims
 `hasHostNoiseReduction` and the mode is not FM, and enables the level only
 while NNR is on. An engaged NNR lights the DSP tab. GUI only: no backend,
 persistence or wire change. Owner: `VfoWidget.*`. Test:
-`gui_nested_lifetime_test` (`hostNnrRowInVfoDspTab`). Live check pending.
+`gui_nested_lifetime_test` (`hostNnrRowInVfoDspTab`). Verified live on 2026-12-03 on both the SunSDR2 DX and the ANAN-7000DLE.
 
 ## Consistent RX spectrum units (26.9.3.6)
 
