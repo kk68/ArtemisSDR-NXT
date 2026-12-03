@@ -846,6 +846,7 @@ set(CORE_SOURCES
     src/core/DspRuntimePack.cpp
     src/core/DeepFilterFilter.cpp
     src/core/RADEEngine.cpp
+    src/core/RadeStats.cpp
     src/core/AsyncLogWriter.cpp
     src/core/LogManager.cpp
     src/core/ShortcutManager.cpp

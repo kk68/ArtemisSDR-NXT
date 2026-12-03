@@ -84,6 +84,16 @@ struct NetworkDiagnosticsSample {
     quint32 digitalVoiceTxQueueMax{0};
     quint32 digitalVoiceTxTailSamples{0};
     quint64 digitalVoiceTxTailUs{0};
+    // FreeDV / RADE modem (RadeStats.h). SNR, frequency and clock offset are
+    // meaningful only while synced; charts plot synced samples only.
+    bool   radeActive{false};
+    bool   radeSynced{false};
+    double radeSnrDb{0.0};
+    double radeFreqOffsetHz{0.0};
+    bool   radeClockValid{false};
+    double radeClockPpm{0.0};
+    bool   radeUwValid{false};      // unique-word bits were checked this second
+    double radeUwBerPct{0.0};
 };
 
 class NetworkDiagnosticsHistory : public QObject {
@@ -101,6 +111,7 @@ public:
     const QVector<ThrottleEvent>& throttleEvents() const { return m_throttleEvents; }
     int throttleSessionCount() const { return m_throttleSessionCount; }
     bool hasDigitalVoiceWaveformTelemetry() const { return m_hasDigitalVoiceWaveformTelemetry; }
+    bool hasRadeTelemetry() const { return m_hasRadeTelemetry; }
 
 private:
     void sampleNow();
@@ -121,6 +132,7 @@ private:
     int    m_currentFpsCap{0};  // tracks latest state for sampleNow()
     DigitalVoiceWaveformHistoryTracker m_digitalVoiceWaveformHistory;
     bool m_hasDigitalVoiceWaveformTelemetry{false};
+    bool m_hasRadeTelemetry{false};
 };
 
 class NetworkDiagnosticsDialog : public PersistentDialog {
@@ -142,6 +154,8 @@ private:
     void refresh();
     void updateCharts();
     QWidget* buildLogsTab();
+    QWidget* buildRadeTab();
+    void     updateRadePanel();
     QWidget* buildTciTab();
     void     refreshTciClientTable();
     void     appendTciMessage(const QString& direction, const QString& text);
@@ -280,6 +294,26 @@ private:
     TimeSeriesGraphWidget* m_digitalVoiceWaveformRateGraph{nullptr};
     TimeSeriesGraphWidget* m_digitalVoiceWaveformErrorGraph{nullptr};
     QTableWidget* m_audioStreamsTable{nullptr};
+
+    // FreeDV / RADE page.
+    QTreeWidgetItem* m_radeNavigationItem{nullptr};
+    QLabel* m_radeStateLabel{nullptr};
+    QLabel* m_radeSnrLabel{nullptr};
+    QLabel* m_radeFreqLabel{nullptr};
+    QLabel* m_radeClockLabel{nullptr};
+    QLabel* m_radeOverLabel{nullptr};
+    QLabel* m_radeSyncLabel{nullptr};
+    QLabel* m_radeDecodeLabel{nullptr};
+    QLabel* m_radeInputLabel{nullptr};
+    QLabel* m_radeReporterLabel{nullptr};
+    QLabel* m_radeTxLabel{nullptr};
+    QLabel* m_radeTxLevelLabel{nullptr};
+    QLabel* m_radeEncodeLabel{nullptr};
+    QLabel* m_radeUwLabel{nullptr};
+    QTableWidget* m_radeHeardTable{nullptr};
+    TimeSeriesGraphWidget* m_radeSnrGraph{nullptr};
+    TimeSeriesGraphWidget* m_radeOffsetGraph{nullptr};
+    TimeSeriesGraphWidget* m_radeUwGraph{nullptr};
 
     // Adaptive-throttle diagnostics UI
     QLabel* m_throttleBadge{nullptr};          // inline badge on Overview Status card

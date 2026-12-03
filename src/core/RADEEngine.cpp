@@ -1,7 +1,10 @@
 #include "RADEEngine.h"
 #include "LogManager.h"
 #include "Resampler.h"
+#include <QDateTime>
 #include <QString>
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -70,9 +73,34 @@ static void radeTextCallbackFn(rade_text_t, const char *txt, int len, void *stat
 }
 #endif
 
+#ifdef HAVE_RADE
+namespace {
+qint64 elapsedUs(std::chrono::steady_clock::time_point since)
+{
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+               std::chrono::steady_clock::now() - since)
+        .count();
+}
+} // namespace
+#endif
+
 RADEEngine::RADEEngine(QObject* parent)
     : QObject(parent)
-{}
+{
+    qRegisterMetaType<AetherSDR::RadeStatsSnapshot>();
+    // The callsign callback fires inside rade_text_rx() on this thread; record
+    // it with the SNR of the over that carried it.
+    connect(this, &RADEEngine::eooCallsignReceived, this, [this](const QString& callsign) {
+        m_stats.onCallsign(QDateTime::currentMSecsSinceEpoch(), callsign);
+    }, Qt::DirectConnection);
+}
+
+void RADEEngine::emitStatsIfDue()
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (m_stats.due(now))
+        emit statsUpdated(m_stats.snapshot(now));
+}
 
 RADEEngine::~RADEEngine()
 {
@@ -130,6 +158,9 @@ bool RADEEngine::start()
     } else {
         qCWarning(lcRade) << "RADEEngine: rade_text_create() failed — EOO callsign decode disabled";
     }
+
+    m_stats.reset(QDateTime::currentMSecsSinceEpoch());
+    m_txFeatureUs = 0;
 
     int n_features = rade_n_features_in_out(m_rade);
     int n_tx_out = rade_n_tx_out(m_rade);
@@ -282,7 +313,9 @@ void RADEEngine::feedTxAudio(const QByteArray& pcm)
 
         // Extract features for one 10ms frame
         float features[NB_TOTAL_FEATURES];
+        const auto featureStart = std::chrono::steady_clock::now();
         lpcnet_compute_single_frame_features(m_lpcnetEnc, const_cast<int16_t*>(samples), features, 0);
+        m_txFeatureUs += elapsedUs(featureStart);
 
         // Accumulate features (RADE needs n_features_in features per call)
         m_txFeatAccum.append(reinterpret_cast<const char*>(features), NB_TOTAL_FEATURES * sizeof(float));
@@ -300,13 +333,17 @@ void RADEEngine::feedTxAudio(const QByteArray& pcm)
         m_txFeatAccum.remove(0, nToProcess * sizeof(float));
 
         std::vector<RADE_COMP> tx_out(n_tx_out);
+        const auto encodeStart = std::chrono::steady_clock::now();
         rade_tx(m_rade, tx_out.data(), feat_in.data());
+        const qint64 encodeUs = m_txFeatureUs + elapsedUs(encodeStart);
+        m_txFeatureUs = 0;
 
         // 3. Convert RADE_COMP → 8kHz mono float32 (take real part)
         QByteArray modem8k(n_tx_out * static_cast<int>(sizeof(float)), Qt::Uninitialized);
         auto* out = reinterpret_cast<float*>(modem8k.data());
         for (int i = 0; i < n_tx_out; ++i)
             out[i] = tx_out[i].real;
+        m_stats.onTxFrame(out, n_tx_out, encodeUs);
 
         // 4. Upsample 8kHz mono float32 → 24kHz stereo float32
         QByteArray stereo24k = m_up8to24->processMonoToStereo(out, n_tx_out);
@@ -383,9 +420,11 @@ void RADEEngine::feedTxAudio(const QByteArray& pcm)
 
         m_eooSent = true;
         m_eooFinished = true;
+        m_stats.onEooSent();
         emit eooFinished();
         qCDebug(lcRade) << "RADEEngine: EOO transmission complete — eooFinished emitted";
     }
+    emitStatsIfDue();
 #else
     Q_UNUSED(pcm);
 #endif
@@ -402,6 +441,7 @@ void RADEEngine::feedRxAudio(int channel, const QByteArray& pcm)
 
     // 1. Downsample 24kHz stereo float32 → 8kHz mono float32 for RADE modem
     const auto* srcF = reinterpret_cast<const float*>(pcm.constData());
+    m_stats.onRxInput(srcF, static_cast<int>(pcm.size() / static_cast<int>(sizeof(float))));
     QByteArray mono8k = m_down24to8->processStereoToMono(srcF, pcm.size() / (2 * static_cast<int>(sizeof(float))));
 
     // 2. Convert float32 → RADE_COMP (real = sample, imag = 0)
@@ -419,6 +459,11 @@ void RADEEngine::feedRxAudio(int channel, const QByteArray& pcm)
     // 3. Process when we have enough samples
     int nin = rade_nin(m_rade);
     while (m_rxAccum.size() >= static_cast<int>(nin * sizeof(RADE_COMP))) {
+        const auto frameStart = std::chrono::steady_clock::now();
+        RadeStatsAccumulator::RxFrame frameStats;
+        frameStats.syncedBefore = rade_sync(m_rade) != 0;
+        frameStats.nin = nin;
+        const int uwBefore = m_rade->rx.uw_errors;
         int n_features_out = rade_n_features_in_out(m_rade);
         std::vector<float> features_out(n_features_out);
         int has_eoo = 0;
@@ -427,6 +472,31 @@ void RADEEngine::feedRxAudio(int channel, const QByteArray& pcm)
 
         auto* rx_in = reinterpret_cast<RADE_COMP*>(m_rxAccum.data());
         int n_out = rade_rx(m_rade, features_out.data(), &has_eoo, eoo_out.data(), rx_in);
+        frameStats.syncedAfter = rade_sync(m_rade) != 0;
+        frameStats.endOfOver = has_eoo != 0;
+        frameStats.ninNext = rade_nin(m_rade);
+        // struct rade is public in rade_api.h; tmax is the receiver's frame
+        // timing estimate, the basis of the clock-offset figure.
+        frameStats.tmax = m_rade->rx.tmax;
+        frameStats.bufSamples = RADE_RX_BUF_SIZE;
+        if (frameStats.syncedAfter) {
+            // The float estimate; rade_snrdB_3k_est() truncates to whole dB.
+            frameStats.snrDb = m_rade->rx.snrdB_3k_est;
+            frameStats.freqOffsetHz = rade_freq_offset(m_rade);
+        }
+        // Unique word (rade_rx.c): a frame tracked in sync bumps synced_count
+        // and, every 8th, tests and clears uw_errors *before* adding this
+        // frame's errors; more than 7 then drops sync.
+        if (frameStats.syncedBefore) {
+            const int uwAfter = m_rade->rx.uw_errors;
+            const bool checked = m_rade->rx.synced_count
+                                     % RadeStatsAccumulator::kUwCheckFrames == 0;
+            frameStats.uwFail = checked && uwBefore > RadeStatsAccumulator::kUwErrorThreshold;
+            if (!frameStats.endOfOver) {
+                frameStats.uwBits = RadeStatsAccumulator::kUwBitsPerFrame;
+                frameStats.uwErrors = std::max(0, checked ? uwAfter : uwAfter - uwBefore);
+            }
+        }
 
         // Remove consumed samples
         m_rxAccum.remove(0, nin * sizeof(RADE_COMP));
@@ -468,6 +538,8 @@ void RADEEngine::feedRxAudio(int channel, const QByteArray& pcm)
             m_rxFeatAccum.remove(0, sizeof(float) * NB_TOTAL_FEATURES);
         }
 
+        frameStats.decodeUs = elapsedUs(frameStart);
+        m_stats.onRxFrame(frameStats);
         nin = rade_nin(m_rade);
     }
 
@@ -498,6 +570,7 @@ void RADEEngine::feedRxAudio(int channel, const QByteArray& pcm)
         emit snrChanged(static_cast<float>(rade_snrdB_3k_est(m_rade)));
         emit freqOffsetChanged(static_cast<float>(rade_freq_offset(m_rade)));
     }
+    emitStatsIfDue();
 
 #else
     Q_UNUSED(channel); Q_UNUSED(pcm);

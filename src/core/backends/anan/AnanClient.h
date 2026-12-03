@@ -83,6 +83,9 @@ public:
         std::uint32_t statusSequenceErrors{0};
         std::uint64_t bytesReceived{0};
         qint64 lastIqMs{-1};
+        // Times the stream fell silent and a General was sent at once to
+        // reclaim it (see onStreamWatchTick).
+        std::uint64_t streamReclaims{0};
     };
 
     // Called on the socket's thread for every decoded DDC packet.
@@ -187,6 +190,7 @@ private slots:
     void onReadyRead();
     void onKeepAliveTick();
     void onHeartbeatTick();
+    void onStreamWatchTick();
     void onConnectTimeout();
 
 private:
@@ -205,6 +209,9 @@ private:
     QTimer* m_keepAlive = nullptr;      // General every 500 ms while running
     QTimer* m_heartbeat = nullptr;      // High-priority every 100 ms while keyed
     QTimer* m_connectWatchdog = nullptr;
+    QTimer* m_streamWatch = nullptr;    // reclaims a stream that falls silent
+    qint64 m_lastReclaimMs = -1;
+    QElapsedTimer m_reclaimLogClock;
     Endpoint m_radio;
     CommandState m_state;
     bool m_running = false;
@@ -245,6 +252,15 @@ private:
     static constexpr int kPttOffGraceMs = 1000;   // NereusSDR PR #306
     static constexpr int kStopQuiesceMs = 20;
     static constexpr int kStopDrainMs = 20;
+    // Protocol 2 streams to whichever host last sent a command. A LAN scanner
+    // probing port 1024 (WiFiman, KK68 2026-12-03) diverts the stream until
+    // our next General, up to kKeepAliveMs later. DDC frames arrive every
+    // 0.6-5 ms, so 25 ms of silence means the stream is gone: reclaim it then,
+    // and retry at most every 100 ms while it stays gone.
+    static constexpr int kStreamWatchMs = 10;
+    static constexpr int kStreamSilenceMs = 25;
+    static constexpr int kReclaimRetryMs = 100;
+    static constexpr int kReclaimWindowMs = 1000;
 };
 
 } // namespace AetherSDR::anan

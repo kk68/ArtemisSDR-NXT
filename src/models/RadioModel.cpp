@@ -7989,6 +7989,8 @@ int RadioModel::currentAdaptiveFpsCap() const
 {
     if (AppSettings::instance().value("AdaptiveThrottleEnabled", "False").toString() != "True")
         return 0;
+    if (!adaptiveThrottleCanHelp())
+        return 0;
     return fpsCapForState(m_netState);
 }
 
@@ -8032,9 +8034,22 @@ void RadioModel::sendAdaptiveCapToPan(const QString& panId, int fpsCap)
                         .arg(pan->waterfallId()).arg(adaptiveWfRateForCap(fpsCap)));
 }
 
+bool RadioModel::adaptiveThrottleCanHelp() const
+{
+    // The throttle relieves a congested link by asking for fewer spectrum
+    // frames. A backend that reports its own link stats (SunSDR, ANAN) streams
+    // raw IQ at a fixed rate and draws the spectrum on this host, so a lower
+    // frame rate sends nothing less over the wire — it only made the display
+    // stutter at 4 fps for half a minute after each dropout (KK68 2026-12-03:
+    // a LAN scanner briefly took over the ANAN's stream every ~20 s).
+    return !usesBackendLinkStats();
+}
+
 void RadioModel::applyAdaptiveFrameRate(NetState newState, NetState oldState)
 {
     if (AppSettings::instance().value("AdaptiveThrottleEnabled", "False").toString() != "True")
+        return;
+    if (!adaptiveThrottleCanHelp())
         return;
     const int newCap = fpsCapForState(newState);
     const int oldCap = fpsCapForState(oldState);

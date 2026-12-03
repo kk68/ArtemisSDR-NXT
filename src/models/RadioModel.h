@@ -16,6 +16,7 @@
 #include "core/DaxTxPolicy.h"
 #include "core/LocalMemoryBank.h"   // memory channels for a radio that has none
 #include "core/DigitalVoiceWaveformTelemetry.h"
+#include "core/RadeStats.h"
 #include <QThread>
 #include <chrono>
 #include <optional>
@@ -2215,8 +2216,20 @@ private:
     quint64 m_txAudioFramesAtTick = 0;
     QElapsedTimer m_txAudioRateClock;
 public:
+    // FreeDV / RADE modem statistics, posted by the owner of the RADE engine
+    // about once a second while RADE runs (any radio family). Inactive
+    // (active == false) when RADE is off.
+    const RadeStatsSnapshot& radeStats() const { return m_radeStats; }
+    void setRadeStats(const RadeStatsSnapshot& stats) { m_radeStats = stats; }
+    void clearRadeStats() { m_radeStats = RadeStatsSnapshot{}; }
+private:
+    RadeStatsSnapshot m_radeStats;
+public:
     bool    pendingThrottleLift() const { return m_pendingThrottleLift; }
     int     currentAdaptiveFpsCap() const;  // 0 = throttle inactive
+    // False where a lower frame rate cannot lighten the link (host-drawn
+    // spectrum from a raw-IQ backend); the throttle then never engages.
+    bool    adaptiveThrottleCanHelp() const;
     // The 1..100 waterfall RATE the adaptive throttle caps to for a given fps
     // cap — NOT milliseconds, see core/WaterfallRate.h for why the distinction
     // is load-bearing. Public so MainWindow can recognize (and suppress) that

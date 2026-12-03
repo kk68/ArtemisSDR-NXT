@@ -3,6 +3,44 @@
 All notable changes to ArtemisSDR-NXT are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Added
+- **FreeDV / RADE page in Network Diagnostics.** The figures of FreeDV's Stats
+  window, measured by this app's own RADE decoder and encoder, so they read the
+  same on every radio (SunSDR, ANAN, HL2, Flex). The page appears once RADE
+  has run.
+  - Modem state, SNR (3 kHz), frequency offset, and the **clock offset** in
+    ppm between this receiver and the transmitting station, from the drift of
+    the decoder's frame timing (timing slips undone; needs about 10 s of
+    sync).
+  - Per over: length and SNR min / average / max. Per session: time in sync,
+    syncs, overs lost vs closed by an end-of-over frame.
+  - Decoder and encoder cost per 120 ms frame, receive audio peak and clipped
+    samples, transmit modem RMS/peak level, FreeDV Reporter connection.
+  - SNR and frequency-offset charts (while synced) and a **heard stations**
+    list from decoded end-of-over callsigns, with SNR and offset.
+  - **Bit errors**: every 120 ms frame carries a 3-bit unique word; its
+    errors are RADE's counterpart of FreeDV's Bits / Errs (last second, per
+    over, session, and a chart). Sync losses are split into "dropped on
+    errors" (more than 7 in a second) and "faded" (no pilots for 3 s).
+  - SNR to 0.1 dB from the decoder's own estimate (the API rounds to whole
+    dB), and chart axes on round values.
+
+### Fixed
+- **ANAN stream hijacked by LAN scanners.** Protocol 2 streams to whichever
+  host last sent the radio a command, so a network scanner probing port 1024
+  (Ubiquiti WiFiman here) diverted the IQ, mic and status streams until the
+  next 500 ms keepalive: 60–470 ms holes about twice a minute, found by wire
+  capture. The client now sends a General as soon as the stream has been
+  silent for 25 ms (retrying every 100 ms for up to a second), so a probe
+  costs a few tens of milliseconds instead of up to half a second.
+- **Display throttled to 4 fps on SunSDR and ANAN.** The adaptive throttle
+  cut the panadapter frame rate after any packet loss. These radios stream
+  raw IQ at a fixed rate and the spectrum is drawn on this PC, so a lower
+  frame rate sent nothing less over the network and only made the display
+  stutter for half a minute. It no longer engages on them.
+
 ## [1.0.2] — 2026-12-03
 
 ### Added

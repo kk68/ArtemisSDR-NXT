@@ -1598,6 +1598,14 @@ NetworkDiagnosticsDialog::NetworkDiagnosticsDialog(RadioModel* model,
         QStringLiteral("digital voice d-star waveform vita samples gaps delivery rx tx thumbdv"));
     m_digitalVoiceWaveformNavigationItem->setHidden(true);
 
+    m_radeNavigationItem = addPage(
+        trendsCategory,
+        buildRadeTab(),
+        QStringLiteral("FreeDV / RADE"),
+        QStringLiteral("freedv rade digital voice modem snr sync resync frequency clock offset ppm "
+                       "callsign heard end of over eoo reporter decoder encoder level clipping"));
+    m_radeNavigationItem->setHidden(true);
+
     QWidget* logsTab = buildLogsTab();
     addPage(supportCategory, logsTab, QStringLiteral("Application Logs"),
         QStringLiteral("logs errors warnings commands status discovery support export follow live filter"));
@@ -3004,6 +3012,24 @@ void NetworkDiagnosticsHistory::sampleNow()
         m_hasDigitalVoiceWaveformTelemetry = true;
     }
 
+    // FreeDV / RADE: a snapshot older than a few seconds means no audio is
+    // reaching the modem, so it is not sampled as current.
+    const RadeStatsSnapshot& rade = m_model->radeStats();
+    if (rade.active && nowMs - rade.timestampMs <= 3000) {
+        m_hasRadeTelemetry = true;
+        sample.radeActive = true;
+        sample.radeSynced = rade.synced;
+        sample.radeSnrDb = rade.snrDb;
+        sample.radeFreqOffsetHz = rade.freqOffsetHz;
+        sample.radeClockValid = rade.clockOffsetValid;
+        sample.radeClockPpm = rade.clockOffsetPpm;
+        if (rade.uwBitsWindow > 0) {
+            sample.radeUwValid = true;
+            sample.radeUwBerPct = 100.0 * static_cast<double>(rade.uwErrorsWindow)
+                                  / static_cast<double>(rade.uwBitsWindow);
+        }
+    }
+
     m_lastSampleMs = nowMs;
 
     m_samples.push_back(sample);
@@ -3071,6 +3097,16 @@ void NetworkDiagnosticsHistory::pruneSamples(qint64 nowMs)
             bucket.daxLossPct = std::max(bucket.daxLossPct, sample.daxLossPct);
             bucket.audioBufferMs = sample.audioBufferMs;
             bucket.underrunsPerSecond = std::max(bucket.underrunsPerSecond, sample.underrunsPerSecond);
+            if (sample.radeSynced && !bucket.radeSynced) {
+                bucket.radeActive = true;
+                bucket.radeSynced = true;
+                bucket.radeSnrDb = sample.radeSnrDb;
+                bucket.radeFreqOffsetHz = sample.radeFreqOffsetHz;
+                bucket.radeClockValid = sample.radeClockValid;
+                bucket.radeClockPpm = sample.radeClockPpm;
+                bucket.radeUwValid = sample.radeUwValid;
+                bucket.radeUwBerPct = sample.radeUwBerPct;
+            }
             bucket.audioFeedRateHz =
                 mergeAverage(bucket.audioFeedRateHz, sample.audioFeedRateHz, bucketSampleCount);
             bucket.audioFeedDeficitMs = std::max(bucket.audioFeedDeficitMs, sample.audioFeedDeficitMs);
@@ -3279,6 +3315,7 @@ void NetworkDiagnosticsDialog::refresh()
     if (m_digitalVoiceWaveformNavigationItem) {
         m_digitalVoiceWaveformNavigationItem->setHidden(!waveformSeen);
     }
+    updateRadePanel();
     if (waveformSeen) {
         const DigitalVoiceWaveformMetrics& metrics = m_model->digitalVoiceWaveformMetrics();
         const DigitalVoiceWaveformHealth health = m_model->digitalVoiceWaveformHealth();
@@ -3717,7 +3754,9 @@ void NetworkDiagnosticsDialog::updateCharts()
         series.unitSuffix = unitSuffix;
         return series;
     };
-    auto buildWaveformSeries = [&](const QString& label,
+    // Series that may go negative (RADE SNR, frequency offset), drawn only
+    // where validFor holds so gaps stay gaps.
+    auto buildSignedSeries = [&](const QString& label,
                                    const QColor& color,
                                    const QString& unitSuffix,
                                    auto validFor,
@@ -3736,8 +3775,7 @@ void NetworkDiagnosticsDialog::updateCharts()
                 const double secondsFromStart =
                     (sample.timestampMs - cutoffMs) / 1000.0;
                 series.points.push_back(QPointF(
-                    secondsFromStart,
-                    std::max(0.0, static_cast<double>(valueFor(sample)))));
+                    secondsFromStart, static_cast<double>(valueFor(sample))));
             }
         } else {
             qint64 currentBucket = -1;
@@ -3766,13 +3804,24 @@ void NetworkDiagnosticsDialog::updateCharts()
                     flushBucket();
                     currentBucket = sampleBucket;
                 }
-                bucketSum += std::max(
-                    0.0, static_cast<double>(valueFor(sample)));
+                bucketSum += static_cast<double>(valueFor(sample));
                 ++bucketCount;
             }
             flushBucket();
         }
         return series;
+    };
+    // Rates and counts never go below zero; the delivery charts clamp so a
+    // stray negative delta cannot draw under the axis.
+    auto buildWaveformSeries = [&](const QString& label,
+                                   const QColor& color,
+                                   const QString& unitSuffix,
+                                   auto validFor,
+                                   auto valueFor) {
+        return buildSignedSeries(label, color, unitSuffix, validFor,
+                                 [&valueFor](const NetworkDiagnosticsSample& sample) {
+            return std::max(0.0, static_cast<double>(valueFor(sample)));
+        });
     };
 
     // The RTT trace is OMITTED, not zeroed, on a transport with no round trip to
@@ -3981,6 +4030,363 @@ void NetworkDiagnosticsDialog::updateCharts()
     }
     if (m_digitalVoiceWaveformErrorGraph) {
         m_digitalVoiceWaveformErrorGraph->setSeries(waveformErrorSeries, rangeSeconds);
+    }
+
+    // RADE: plotted only while synced (SNR and offsets mean nothing while
+    // searching), on a y-range fitted to the data because both go negative.
+    auto radeSynced = [](const NetworkDiagnosticsSample& s) { return s.radeSynced; };
+    auto fitRange = [](TimeSeriesGraphWidget* graph,
+                       const QVector<TimeSeriesGraphWidget::Series>& series,
+                       double floorLo, double floorHi, double step) {
+        double lo = floorLo;
+        double hi = floorHi;
+        for (const auto& one : series) {
+            for (const QPointF& p : one.points) {
+                lo = std::min(lo, p.y());
+                hi = std::max(hi, p.y());
+            }
+        }
+        // The graph draws 4 equal tick intervals; pick an interval from
+        // 1-2-2.5-5 x 10^n that covers the data so every tick is a round value.
+        double interval = step;
+        for (int guard = 0; guard < 40; ++guard) {
+            const double bottom = std::floor(lo / interval) * interval;
+            if (bottom + 4.0 * interval >= hi) {
+                graph->setFixedYRange(bottom, bottom + 4.0 * interval);
+                return;
+            }
+            const double magnitude = std::pow(10.0, std::floor(std::log10(interval)));
+            const double mantissa = interval / magnitude;
+            interval = (mantissa < 2.0 ? 2.0 : mantissa < 2.5 ? 2.5 : mantissa < 5.0 ? 5.0 : 10.0)
+                       * magnitude;
+        }
+        graph->setFixedYRange(lo, hi);
+    };
+    if (m_radeSnrGraph) {
+        const QVector<TimeSeriesGraphWidget::Series> snr{
+            buildSignedSeries("SNR", QColor("#00b4d8"), " dB", radeSynced,
+                              [](const NetworkDiagnosticsSample& s) { return s.radeSnrDb; })};
+        fitRange(m_radeSnrGraph, snr, -5.0, 10.0, 5.0);
+        m_radeSnrGraph->setSeries(snr, rangeSeconds);
+    }
+    if (m_radeOffsetGraph) {
+        const QVector<TimeSeriesGraphWidget::Series> offset{
+            buildSignedSeries("Frequency offset", QColor("#f2c94c"), " Hz", radeSynced,
+                              [](const NetworkDiagnosticsSample& s) { return s.radeFreqOffsetHz; })};
+        fitRange(m_radeOffsetGraph, offset, -10.0, 10.0, 5.0);
+        m_radeOffsetGraph->setSeries(offset, rangeSeconds);
+    }
+    if (m_radeUwGraph) {
+        const QVector<TimeSeriesGraphWidget::Series> uw{
+            buildWaveformSeries("Unique-word bit errors", QColor("#eb5757"), "%",
+                                [](const NetworkDiagnosticsSample& s) { return s.radeUwValid; },
+                                [](const NetworkDiagnosticsSample& s) { return s.radeUwBerPct; })};
+        fitRange(m_radeUwGraph, uw, 0.0, 40.0, 10.0);
+        m_radeUwGraph->setSeries(uw, rangeSeconds);
+    }
+}
+
+namespace {
+
+QString radeDuration(double seconds)
+{
+    const qint64 total = static_cast<qint64>(std::llround(std::max(0.0, seconds)));
+    if (total < 60)
+        return QStringLiteral("%1 s").arg(total);
+    if (total < 3600)
+        return QStringLiteral("%1 m %2 s").arg(total / 60).arg(total % 60, 2, 10, QLatin1Char('0'));
+    return QStringLiteral("%1 h %2 m").arg(total / 3600).arg((total % 3600) / 60, 2, 10, QLatin1Char('0'));
+}
+
+QString signedNumber(double value, int decimals)
+{
+    return (value > 0.0 ? QStringLiteral("+") : QString()) + QString::number(value, 'f', decimals);
+}
+
+} // namespace
+
+QWidget* NetworkDiagnosticsDialog::buildRadeTab()
+{
+    auto* scroll = new QScrollArea(this);
+    scroll->setObjectName(QStringLiteral("RadeDiagnosticsTab"));
+    scroll->setAccessibleName(QStringLiteral("FreeDV RADE modem diagnostics"));
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+
+    auto* content = new QWidget(scroll);
+    scroll->setWidget(content);
+    auto* layout = new QVBoxLayout(content);
+    layout->setContentsMargins(8, 8, 8, 8);
+    layout->setSpacing(8);
+    layout->setSizeConstraint(QLayout::SetMinimumSize);
+
+    auto* note = new QLabel(
+        "Measured by this app's own RADE decoder and encoder, so it reads the same on every radio. "
+        "These are the figures of FreeDV's Stats window. The speech carries no check bits, but every "
+        "120 ms frame carries a 3-bit unique word: its errors are the bit error count, and the decoder "
+        "drops sync when more than 7 fail in a second.",
+        content);
+    note->setWordWrap(true);
+    AetherSDR::ThemeManager::instance().applyStyleSheet(
+        note, "QLabel { color: {{color.text.secondary}}; font-size: 11px; }");
+    layout->addWidget(note);
+
+    auto* panel = makeDiagnosticsPanel("RADE Modem");
+    auto* grid = new QGridLayout;
+    grid->setContentsMargins(0, 0, 0, 0);
+    grid->setHorizontalSpacing(24);
+    grid->setVerticalSpacing(3);
+    for (int column = 0; column < 3; ++column)
+        grid->setColumnStretch(column, 1);
+    addDiagnosticsPanelContent(panel, grid);
+
+    auto addMetric = [grid](int metricRow, int column, const QString& title,
+                            const QString& tooltip, QLabel** valueLabel, int valueLines = 1) {
+        auto* titleLabel = new QLabel(title);
+        titleLabel->setToolTip(tooltip);
+        AetherSDR::ThemeManager::instance().applyStyleSheet(
+            titleLabel, "QLabel { color: {{color.text.secondary}}; font-size: 11px; }");
+        *valueLabel = new QLabel(QStringLiteral("--"));
+        (*valueLabel)->setAccessibleName(title);
+        (*valueLabel)->setToolTip(tooltip);
+        (*valueLabel)->setMinimumHeight(
+            (*valueLabel)->fontMetrics().lineSpacing() * valueLines + 2);
+        AetherSDR::ThemeManager::instance().applyStyleSheet(
+            *valueLabel, "QLabel { color: {{color.text.primary}}; font-weight: 700; }");
+        grid->addWidget(titleLabel, metricRow * 2, column);
+        grid->addWidget(*valueLabel, metricRow * 2 + 1, column);
+    };
+    addMetric(0, 0, "Modem", "Synced: decoding a RADE signal. Searching: listening for one.",
+              &m_radeStateLabel);
+    addMetric(0, 1, "SNR (3 kHz)",
+              "Receive signal-to-noise ratio in a 3 kHz bandwidth, the decoder's smoothed estimate. "
+              "RADE decodes down to about -2 dB.",
+              &m_radeSnrLabel);
+    addMetric(0, 2, "Frequency offset",
+              "How far the received signal is from where the decoder expects it. The decoder tracks it; "
+              "a steady drift is the other station's or this radio's frequency drift.",
+              &m_radeFreqLabel);
+    addMetric(1, 0, "Bit errors (unique word)",
+              "Each 120 ms frame carries 3 known bits (the unique word). Errors in them are FreeDV's "
+              "Bits / Errs for RADE. More than 7 errors in a second (about 29%) and the decoder drops "
+              "sync. Last second, this over and the session.",
+              &m_radeUwLabel, 2);
+    addMetric(1, 1, "This over",
+              "The current over or, once it ends, the last one: its length and SNR minimum / average / "
+              "maximum (the first second, while the estimate settles, is skipped).",
+              &m_radeOverLabel, 2);
+    addMetric(1, 2, "Sync",
+              "Share of received modem time in sync, how many times the decoder synced, and how each "
+              "over ended: dropped on unique-word errors, faded (no pilots for 3 s), or closed cleanly "
+              "by an end-of-over frame.",
+              &m_radeSyncLabel, 2);
+    addMetric(2, 0, "Clock offset",
+              "Sample clock difference between this receiver and the transmitting station, from the "
+              "drift of the decoder's frame timing over the current or last over. Positive: this end's "
+              "clock runs fast relative to theirs. Needs about 10 s of sync.",
+              &m_radeClockLabel, 2);
+    addMetric(2, 1, "Radio audio in",
+              "Peak level of the receive audio fed to the modem, and full-scale (clipped) samples. "
+              "Measured after the radio's AGC.",
+              &m_radeInputLabel, 2);
+    addMetric(2, 2, "Decoder load",
+              "Time to decode one 120 ms modem frame (RADE receiver plus FARGAN speech synthesis). "
+              "It must stay well under 120 ms.",
+              &m_radeDecodeLabel, 2);
+    addMetric(3, 0, "Transmit", "Modem frames encoded this session and end-of-over frames sent.",
+              &m_radeTxLabel, 2);
+    addMetric(3, 1, "TX modem level",
+              "Level of the modem signal handed to the radio during the last transmission: RMS and "
+              "peak in dBFS, and full-scale samples.",
+              &m_radeTxLevelLabel, 2);
+    addMetric(3, 2, "Encoder load",
+              "Time to encode one 120 ms modem frame (LPCNet features plus RADE transmitter).",
+              &m_radeEncodeLabel, 2);
+    addMetric(4, 0, "FreeDV Reporter", "Connection to qso.freedv.org.", &m_radeReporterLabel);
+    layout->addWidget(panel);
+
+    static constexpr int kRadeGraphMinimumHeight = 190;
+    m_radeSnrGraph = new TimeSeriesGraphWidget("RADE SNR (while synced)", " dB", content);
+    m_radeSnrGraph->setMinimumHeight(kRadeGraphMinimumHeight);
+    layout->addWidget(m_radeSnrGraph, 1);
+    m_radeOffsetGraph = new TimeSeriesGraphWidget("RADE Frequency Offset (while synced)", " Hz", content);
+    m_radeOffsetGraph->setMinimumHeight(kRadeGraphMinimumHeight);
+    layout->addWidget(m_radeOffsetGraph, 1);
+    m_radeUwGraph = new TimeSeriesGraphWidget(
+        "RADE Unique-Word Bit Errors (sync drops above about 29%)", "%", content);
+    m_radeUwGraph->setMinimumHeight(kRadeGraphMinimumHeight);
+    layout->addWidget(m_radeUwGraph, 1);
+
+    auto* heardPanel = makeDiagnosticsPanel("Heard Stations (end-of-over callsign)");
+    m_radeHeardTable = new QTableWidget(0, 4, heardPanel);
+    m_radeHeardTable->setObjectName(QStringLiteral("RadeHeardStationsTable"));
+    m_radeHeardTable->setHorizontalHeaderLabels({"Time", "Callsign", "SNR", "Frequency offset"});
+    m_radeHeardTable->verticalHeader()->setVisible(false);
+    m_radeHeardTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_radeHeardTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    m_radeHeardTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_radeHeardTable->setSelectionMode(QAbstractItemView::NoSelection);
+    m_radeHeardTable->setFocusPolicy(Qt::NoFocus);
+    m_radeHeardTable->setAlternatingRowColors(true);
+    m_radeHeardTable->setWordWrap(false);
+    m_radeHeardTable->setMinimumHeight(140);
+    if (auto* heardLayout = diagnosticsPanelLayout(heardPanel))
+        heardLayout->addWidget(m_radeHeardTable);
+    layout->addWidget(heardPanel);
+
+    return scroll;
+}
+
+void NetworkDiagnosticsDialog::updateRadePanel()
+{
+    const RadeStatsSnapshot& r = m_model->radeStats();
+    const bool seen = (m_history && m_history->hasRadeTelemetry()) || r.active;
+    if (m_radeNavigationItem)
+        m_radeNavigationItem->setHidden(!seen);
+    if (!seen || !m_radeStateLabel)
+        return;
+
+    auto style = [](QLabel* label, bool warn) {
+        AetherSDR::ThemeManager::instance().applyStyleSheet(
+            label, warn ? "QLabel { color: {{color.accent.warning}}; font-weight: 700; }"
+                        : "QLabel { color: {{color.text.primary}}; font-weight: 700; }");
+    };
+    QLabel* const all[] = {m_radeStateLabel, m_radeSnrLabel, m_radeFreqLabel, m_radeClockLabel,
+                           m_radeOverLabel, m_radeSyncLabel, m_radeDecodeLabel, m_radeInputLabel,
+                           m_radeReporterLabel, m_radeTxLabel, m_radeTxLevelLabel, m_radeEncodeLabel,
+                           m_radeUwLabel};
+    for (QLabel* label : all)
+        style(label, false);
+
+    if (!r.active) {
+        for (QLabel* label : all)
+            label->setText(QStringLiteral("--"));
+        m_radeStateLabel->setText(QStringLiteral("Off (RADE not running)"));
+        m_radeHeardTable->setRowCount(0);
+        return;
+    }
+
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    const bool fresh = nowMs - r.timestampMs <= 3000;
+    m_radeStateLabel->setText(!fresh        ? QStringLiteral("Idle (no audio reaching the modem)")
+                              : r.txActive  ? QStringLiteral("Transmitting")
+                              : r.synced    ? QStringLiteral("Synced, %1").arg(radeDuration(r.syncedForSeconds))
+                                            : QStringLiteral("Searching"));
+    style(m_radeStateLabel, !fresh);
+
+    const bool synced = fresh && r.synced;
+    m_radeSnrLabel->setText(synced ? QStringLiteral("%1 dB").arg(r.snrDb, 0, 'f', 1)
+                                   : QStringLiteral("--"));
+    style(m_radeSnrLabel, synced && r.snrDb < -2.0f);
+
+    auto berText = [](quint64 errors, quint64 bits) {
+        return bits == 0 ? QStringLiteral("--")
+                         : QStringLiteral("%1%").arg(100.0 * errors / bits, 0, 'f', 1);
+    };
+    if (r.uwBits == 0) {
+        m_radeUwLabel->setText(QStringLiteral("--\nnothing decoded yet"));
+    } else {
+        const QString now = fresh && r.uwBitsWindow > 0
+            ? QStringLiteral("%1 of %2 bits (%3)").arg(r.uwErrorsWindow).arg(r.uwBitsWindow)
+                  .arg(berText(r.uwErrorsWindow, r.uwBitsWindow))
+            : QStringLiteral("not decoding now");
+        m_radeUwLabel->setText(QStringLiteral("%1\nover %2, session %3 of %4 bits")
+            .arg(now, berText(r.overUwErrors, r.overUwBits), berText(r.uwErrors, r.uwBits))
+            .arg(r.uwBits));
+        style(m_radeUwLabel, fresh && r.uwBitsWindow > 0
+                                 && r.uwErrorsWindow * 100 > r.uwBitsWindow * 20);
+    }
+    m_radeFreqLabel->setText(synced ? QStringLiteral("%1 Hz").arg(signedNumber(r.freqOffsetHz, 1))
+                                    : QStringLiteral("--"));
+
+    if (!r.clockOffsetValid && !synced && r.overSeconds > 0.0) {
+        m_radeClockLabel->setText(QStringLiteral("--\nlast over too short (%1, needs 10 s)")
+            .arg(radeDuration(r.overSeconds)));
+    } else if (r.clockOffsetValid) {
+        m_radeClockLabel->setText(QStringLiteral("%1 ppm\nover %2%3")
+            .arg(signedNumber(r.clockOffsetPpm, 1), radeDuration(r.clockSpanSeconds),
+                 r.overActive ? QString() : QStringLiteral(", last over")));
+    } else {
+        m_radeClockLabel->setText(synced ? QStringLiteral("measuring\n(needs about 10 s of sync)")
+                                         : QStringLiteral("--"));
+    }
+
+    if (r.overValid) {
+        m_radeOverLabel->setText(QStringLiteral("%1 (%2)\nSNR %3 / %4 / %5 dB")
+            .arg(radeDuration(r.overSeconds),
+                 r.overActive ? QStringLiteral("now") : QStringLiteral("last over"))
+            .arg(r.overSnrMin, 0, 'f', 1).arg(r.overSnrMean, 0, 'f', 1).arg(r.overSnrMax, 0, 'f', 1));
+    } else if (r.overActive) {
+        m_radeOverLabel->setText(QStringLiteral("%1 (now)\nSNR settling").arg(radeDuration(r.overSeconds)));
+    } else {
+        m_radeOverLabel->setText(QStringLiteral("--\nno over decoded yet"));
+    }
+
+    const double share = r.sessionSeconds > 0.0 ? 100.0 * r.syncedSeconds / r.sessionSeconds : 0.0;
+    m_radeSyncLabel->setText(
+        QStringLiteral("%1% of %2 in sync, %3 syncs\n%4 dropped on errors, %5 faded, %6 end-of-over")
+        .arg(share, 0, 'f', share < 10.0 ? 1 : 0).arg(radeDuration(r.sessionSeconds))
+        .arg(r.acquisitions).arg(r.syncLossesUw).arg(r.syncLossesFade).arg(r.endOfOvers));
+
+    if (fresh && (r.decodeMeanMs > 0.0 || r.decodeMaxMs > 0.0)) {
+        m_radeDecodeLabel->setText(QStringLiteral("%1 ms avg, %2 ms max\nsession max %3 ms (of 120)")
+            .arg(r.decodeMeanMs, 0, 'f', 1).arg(r.decodeMaxMs, 0, 'f', 1)
+            .arg(r.decodeSessionMaxMs, 0, 'f', 1));
+        style(m_radeDecodeLabel, r.decodeMaxMs > 80.0);
+    } else {
+        m_radeDecodeLabel->setText(QStringLiteral("--\nsession max %1 ms").arg(r.decodeSessionMaxMs, 0, 'f', 1));
+    }
+
+    if (fresh && r.rxInputValid) {
+        m_radeInputLabel->setText(QStringLiteral("peak %1 dBFS\n%2 clipped now, %3 this session")
+            .arg(r.rxPeakDbfs, 0, 'f', 1).arg(r.rxClipsWindow).arg(r.rxClipsTotal));
+        style(m_radeInputLabel, r.rxClipsWindow > 0);
+    } else {
+        m_radeInputLabel->setText(QStringLiteral("no receive audio\n%1 clipped this session").arg(r.rxClipsTotal));
+    }
+
+    switch (r.reporterState) {
+    case 0:  m_radeReporterLabel->setText(QStringLiteral("Not connected")); style(m_radeReporterLabel, true); break;
+    case 1:  m_radeReporterLabel->setText(QStringLiteral("Connected, listening")); break;
+    case 2:  m_radeReporterLabel->setText(QStringLiteral("Connected, reporting")); break;
+    default: m_radeReporterLabel->setText(QStringLiteral("Off")); break;
+    }
+
+    if (r.txFrames == 0) {
+        m_radeTxLabel->setText(QStringLiteral("not yet\nthis session"));
+        m_radeTxLevelLabel->setText(QStringLiteral("--"));
+        m_radeEncodeLabel->setText(QStringLiteral("--"));
+    } else {
+        m_radeTxLabel->setText(QStringLiteral("%1 frames (%2)%3\n%4 end-of-over sent")
+            .arg(r.txFrames).arg(radeDuration(r.txFrames * RadeStatsAccumulator::kFrameSeconds))
+            .arg(r.txActive && fresh ? QStringLiteral(", keyed") : QString())
+            .arg(r.eooSent));
+        m_radeTxLevelLabel->setText(QStringLiteral("RMS %1, peak %2 dBFS\n%3 full-scale samples")
+            .arg(r.txRmsDbfs, 0, 'f', 1).arg(r.txPeakDbfs, 0, 'f', 1).arg(r.txClipsTotal));
+        style(m_radeTxLevelLabel, r.txClipsTotal > 0);
+        m_radeEncodeLabel->setText(QStringLiteral("%1 ms avg, %2 ms max\nper 120 ms frame")
+            .arg(r.encodeMeanMs, 0, 'f', 1).arg(r.encodeMaxMs, 0, 'f', 1));
+        style(m_radeEncodeLabel, r.encodeMaxMs > 80.0);
+    }
+
+    m_radeHeardTable->setRowCount(static_cast<int>(r.heard.size()));
+    for (int row = 0; row < r.heard.size(); ++row) {
+        const RadeHeardStation& h = r.heard.at(row);
+        const QString cells[] = {
+            QDateTime::fromMSecsSinceEpoch(h.timestampMs).toString(QStringLiteral("HH:mm:ss")),
+            h.callsign,
+            QStringLiteral("%1 dB").arg(h.snrDb, 0, 'f', 1),
+            QStringLiteral("%1 Hz").arg(signedNumber(h.freqOffsetHz, 1)),
+        };
+        for (int column = 0; column < 4; ++column) {
+            auto* item = m_radeHeardTable->item(row, column);
+            if (!item) {
+                item = new QTableWidgetItem;
+                m_radeHeardTable->setItem(row, column, item);
+            }
+            item->setText(cells[column]);
+        }
     }
 }
 

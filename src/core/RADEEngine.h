@@ -5,6 +5,8 @@
 #include <QString>
 #include <memory>
 
+#include "RadeStats.h"
+
 #ifdef HAVE_RADE
 struct rade;
 struct LPCNetEncState;
@@ -74,8 +76,16 @@ signals:
     void snrChanged(float snrDb);
     void freqOffsetChanged(float hz);
     void eooCallsignReceived(const QString& callsign);
+    // FreeDV-style modem statistics, about once a second while audio flows
+    // in either direction (see RadeStats.h).
+    void statsUpdated(const AetherSDR::RadeStatsSnapshot& stats);
 
 private:
+    void emitStatsIfDue();
+
+    RadeStatsAccumulator m_stats;
+    qint64               m_txFeatureUs{0};   // LPCNet cost since the last rade_tx()
+
 #ifdef HAVE_RADE
     struct rade*         m_rade{nullptr};
     LPCNetEncState*      m_lpcnetEnc{nullptr};

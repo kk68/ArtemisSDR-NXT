@@ -8,6 +8,7 @@
 
 #include <QCoreApplication>
 #include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QNetworkDatagram>
 #include <QUdpSocket>
 
@@ -337,6 +338,40 @@ int main(int argc, char** argv)
         const QByteArray& g = radio.generalPackets.last();
         check(be32(g, 0) == static_cast<std::uint32_t>(radio.generalPackets.size() - 1),
               "client: general sequence is its own counter");
+    }
+
+    // ── A stream that falls silent is reclaimed at once ─────────────────────
+    // Protocol 2 streams to the last host that commanded it; a LAN scanner
+    // probing port 1024 diverts the stream until our next General. The client
+    // must not wait out the 500 ms keepalive: three dropouts in a row each
+    // get a General within 60 ms (the keepalive alone would manage that by
+    // chance about once in three thousand).
+    {
+        std::uint32_t seq = 100;
+        int reclaimedQuickly = 0;
+        for (int round = 0; round < 3; ++round) {
+            for (int i = 0; i < 5; ++i)
+                radio.sendIq(seq++);
+            spinUntil([&] { return client.linkStats().iqPackets > 0; });
+            spinFor(5);
+            const int before = radio.generalPackets.size();
+            QElapsedTimer silence;
+            silence.start();
+            const bool got = spinUntil([&] { return radio.generalPackets.size() > before; }, 60);
+            if (got && silence.elapsed() <= 60)
+                ++reclaimedQuickly;
+            spinFor(150);
+        }
+        check(reclaimedQuickly == 3, "client: silent stream reclaimed with a General within 60 ms",
+              std::to_string(reclaimedQuickly));
+        check(client.linkStats().streamReclaims >= 3, "client: reclaims counted");
+        // A radio that stays gone gets the plain keepalive, not a storm.
+        spinFor(1100);
+        const int quietBefore = radio.generalPackets.size();
+        spinFor(1050);
+        check(radio.generalPackets.size() - quietBefore <= 3,
+              "client: no reclaim storm once the radio has been silent for a second",
+              std::to_string(radio.generalPackets.size() - quietBefore));
     }
 
     // ── Key, heartbeat, unkey grace ─────────────────────────────────────────

@@ -644,6 +644,23 @@ void MainWindow::activateRADE(int sliceId)
     connect(m_radeEngine, &RADEEngine::rxSpeechReady,
             m_audio, &AudioEngine::feedDecodedSpeech, Qt::QueuedConnection);
 
+    // FreeDV-style modem statistics for Network Diagnostics. A snapshot still
+    // queued when RADE is switched off must not bring the panel back.
+    m_radioModel.clearRadeStats();
+    connect(m_radeEngine, &RADEEngine::statsUpdated, this,
+            [this](const AetherSDR::RadeStatsSnapshot& stats) {
+        if (m_radeSliceId < 0)
+            return;
+        RadeStatsSnapshot s = stats;
+#ifdef HAVE_WEBSOCKETS
+        if (m_freedvClient) {
+            s.reporterState = !m_freedvClient->isConnected() ? 0
+                : (m_freedvClient->isReportingEnabled() ? 2 : 1);
+        }
+#endif
+        m_radioModel.setRadeStats(s);
+    }, Qt::QueuedConnection);
+
     // Hold the RADE slice's DAX channel via the centralized manager (#3305).
     // It creates the radio-side stream only if no other consumer (TCI, the
     // DAX bridge) already holds the channel; registration comes from
@@ -828,6 +845,8 @@ void MainWindow::deactivateRADE()
                    this, nullptr);
         disconnect(m_radeEngine, &RADEEngine::eooCallsignReceived,
                    this, nullptr);
+        disconnect(m_radeEngine, &RADEEngine::statsUpdated, this, nullptr);
+        m_radioModel.clearRadeStats();
         disconnect(m_radeDaxReconcileConn);
         if (m_radeDaxChannel >= 1 && m_radeDaxChannel <= 8) {
             // Release RADE's hold; the centralized manager removes the

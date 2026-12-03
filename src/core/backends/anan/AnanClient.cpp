@@ -64,6 +64,11 @@ AnanClient::AnanClient(QObject* parent)
 
     m_connectWatchdog->setSingleShot(true);
     connect(m_connectWatchdog, &QTimer::timeout, this, &AnanClient::onConnectTimeout);
+
+    m_streamWatch = new QTimer(this);
+    m_streamWatch->setInterval(kStreamWatchMs);
+    m_streamWatch->setTimerType(Qt::PreciseTimer);
+    connect(m_streamWatch, &QTimer::timeout, this, &AnanClient::onStreamWatchTick);
     m_clock.start();
 }
 
@@ -155,6 +160,8 @@ bool AnanClient::start(const Endpoint& radio, const CommandState& initial)
     // From Thetis StartAudioNative netInterface.c:83 — keepalive thread
     m_keepAlive->start();
     m_connectWatchdog->start(kConnectTimeoutMs);
+    m_lastReclaimMs = -1;
+    m_streamWatch->start();
     qCInfo(lcAnan) << "ANAN client: started toward" << radio.address.toString()
                    << "general port" << radio.generalPort << "base" << radio.portBase
                    << "from local port" << m_socket->localPort();
@@ -163,6 +170,7 @@ bool AnanClient::start(const Endpoint& radio, const CommandState& initial)
 
 void AnanClient::stop()
 {
+    m_streamWatch->stop();
     m_keepAlive->stop();
     m_heartbeat->stop();
     m_connectWatchdog->stop();
@@ -427,6 +435,32 @@ void AnanClient::onKeepAliveTick()
     // general packet is the one Thetis chooses.
     if (m_running) {
         sendGeneral();
+    }
+}
+
+void AnanClient::onStreamWatchTick()
+{
+    // Only once the stream has run: before the first frame the connect
+    // watchdog owns the wait. Keyed, the 100 ms high-priority heartbeat
+    // already re-asserts us, and TX command traffic is left alone.
+    if (!m_running || !m_sawIq || m_state.ptt || m_stats.lastIqMs < 0)
+        return;
+    const qint64 now = m_clock.elapsed();
+    const qint64 silentMs = now - m_stats.lastIqMs;
+    // A fresh dropout only: past kReclaimWindowMs the radio is gone (power,
+    // cable) rather than diverted, and the 500 ms keepalive carries on alone.
+    if (silentMs < kStreamSilenceMs || silentMs > kReclaimWindowMs)
+        return;
+    if (m_lastReclaimMs >= 0 && now - m_lastReclaimMs < kReclaimRetryMs)
+        return;
+    m_lastReclaimMs = now;
+    ++m_stats.streamReclaims;
+    sendGeneral();
+    if (!m_reclaimLogClock.isValid() || m_reclaimLogClock.elapsed() >= 5000) {
+        m_reclaimLogClock.restart();
+        qCInfo(lcAnan) << "ANAN client: DDC stream silent for" << silentMs
+                       << "ms, sent General to reclaim it (reclaims this session"
+                       << m_stats.streamReclaims << ")";
     }
 }
 

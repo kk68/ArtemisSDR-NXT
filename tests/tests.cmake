@@ -4669,6 +4669,30 @@ target_include_directories(sunsdr_stream_test PRIVATE src)
 target_link_libraries(sunsdr_stream_test PRIVATE Qt6::Core Qt6::Network)
 add_test(NAME sunsdr_stream_test COMMAND sunsdr_stream_test)
 
+add_executable(network_diagnostics_rade_test
+    tests/network_diagnostics_rade_test.cpp
+    src/gui/NetworkDiagnosticsDialog.cpp
+    src/gui/PersistentDialog.cpp
+    src/gui/FramelessResizer.cpp
+    src/gui/FramelessWindowTitleBar.cpp
+)
+target_include_directories(network_diagnostics_rade_test PRIVATE src tests)
+target_link_libraries(network_diagnostics_rade_test PRIVATE
+    aethercore Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Test
+)
+set_target_properties(network_diagnostics_rade_test PROPERTIES AUTOMOC ON)
+add_test(NAME network_diagnostics_rade COMMAND network_diagnostics_rade_test)
+set_tests_properties(network_diagnostics_rade PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+add_executable(rade_stats_test
+    tests/rade_stats_test.cpp
+    src/core/RadeStats.cpp
+)
+target_include_directories(rade_stats_test PRIVATE src)
+target_link_libraries(rade_stats_test PRIVATE Qt6::Core)
+add_test(NAME rade_stats_test COMMAND rade_stats_test)
+
 add_executable(sunsdr_backend_test tests/sunsdr_backend_test.cpp)
 target_include_directories(sunsdr_backend_test PRIVATE src)
 target_link_libraries(sunsdr_backend_test PRIVATE aethercore Qt6::Core Qt6::Network)
