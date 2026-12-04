@@ -151,7 +151,16 @@ void RadeStatsAccumulator::onCallsign(qint64 nowMs, const QString& callsign)
     const QString cs = callsign.trimmed().toUpper();
     if (cs.isEmpty())
         return;
-    m_heard.prepend({cs, nowMs, m_snrDb, m_freqOffsetHz});
+    // The callsign rides the end-of-over frame, where the receiver's SNR
+    // average is at its lowest: it has been drifting down through the closing
+    // frames. List the whole over's mean instead, past the settling second.
+    RadeHeardStation h{cs, nowMs, m_snrDb, m_snrDb, m_snrDb, m_freqOffsetHz};
+    if (m_overSnrCount > 0) {
+        h.snrDb = static_cast<float>(m_overSnrSum / m_overSnrCount);
+        h.snrMinDb = m_overSnrMin;
+        h.snrMaxDb = m_overSnrMax;
+    }
+    m_heard.prepend(h);
     while (m_heard.size() > kHeardMax)
         m_heard.removeLast();
 }

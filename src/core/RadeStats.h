@@ -27,7 +27,9 @@ namespace AetherSDR {
 struct RadeHeardStation {
     QString callsign;
     qint64  timestampMs{0};    // wall clock when decoded
-    float   snrDb{0.0f};       // receive SNR of the over that carried it
+    float   snrDb{0.0f};       // mean receive SNR of the over that carried it
+    float   snrMinDb{0.0f};    // lowest and highest SNR in that over; equal to
+    float   snrMaxDb{0.0f};    // snrDb when the over was too short to average
     float   freqOffsetHz{0.0f};
 };
 

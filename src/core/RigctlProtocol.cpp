@@ -15,8 +15,14 @@ namespace {
 
 static bool isVfoName(const QString& s)
 {
+    // currVFO is Hamlib's "whichever VFO is current"; a client that sees
+    // chk_vfo=1 names it on every command. Missing here, a getter ignored the
+    // stray word and looked fine, but a setter read "currVFO" as its value:
+    // Ragtime's "F currVFO <hz>" got RPRT -1 (KK68 2026-12-04). It resolves
+    // through sliceForVfo() to this port's slice, as VFOA does.
     const QString u = s.trimmed().toUpper();
-    return u == "VFOA" || u == "VFOB" || u == "MAIN" || u == "SUB" || u == "VFOMEM";
+    return u == "VFOA" || u == "VFOB" || u == "MAIN" || u == "SUB" || u == "VFOMEM"
+        || u == "CURRVFO";
 }
 
 // Drop a leading VFO token if present. Used by the split setters, which take a
@@ -387,12 +393,21 @@ QString RigctlProtocol::handleLineImpl(const QString& line)
     if (trimmed.isEmpty())
         return {};
 
-    // Check for extended mode prefix
-    if (!trimmed.isEmpty() && (trimmed[0] == '+' || trimmed[0] == ';')) {
-        if (trimmed[0] == '+') {
-            m_extended = true;
-            trimmed = trimmed.mid(1);
-        }
+    // A '+' prefix asks for the extended response for THIS line only, as in
+    // Hamlib's rigctld. It used to stick for the rest of the connection, so a
+    // client that probed one meter with "+l" then got "get_freq:/Frequency:/
+    // RPRT 0" for every plain "f" afterwards. Ragtime (Data2G chat) reads only
+    // a bare number there and never saw the dial (KK68 2026-12-04: "rigctld
+    // didn't tell the frequency in 10 s").
+    const bool baseExtended = m_extended;
+    struct RestoreExtended {
+        bool& flag;
+        bool value;
+        ~RestoreExtended() { flag = value; }
+    } restoreExtended{m_extended, baseExtended};
+    if (trimmed[0] == '+') {
+        m_extended = true;
+        trimmed = trimmed.mid(1);
     }
 
     // Pipe separator mode: '|' splits commands and implies extended responses

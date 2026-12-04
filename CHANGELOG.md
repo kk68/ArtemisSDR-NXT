@@ -28,6 +28,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
     dB), and chart axes on round values.
 
 ### Fixed
+- **Ragtime could not read the dial over the rigctld CAT port.** A '+'
+  (extended response) prefix stayed on for the rest of the connection
+  instead of covering only its own command, as in Hamlib's rigctld. Ragtime
+  probes a meter with "+l" and then reads the frequency with a plain "f",
+  accepting only a bare number, so it never saw the dial ("rigctld didn't
+  tell the frequency in 10 s"). '+' now applies to its own line only.
+  Picking a frequency in Ragtime also failed: it tunes with
+  "F currVFO <hz>", and currVFO (Hamlib's name for the current VFO) was not
+  a recognized VFO name, so every set command naming it answered RPRT -1.
+- **UI froze for up to a minute when RADE was switched on soon after
+  startup.** Activation created a new worker thread and waited for it to
+  start the engine, but Windows cannot run a new thread while a DLL is being
+  loaded, and a VST3 plug-in (Clear.vst3) sometimes takes 47–59 s to load at
+  startup instead of 4 s. The engine now starts on the UI thread (1–2 ms)
+  before moving to a single RADE worker that lives for the whole session, and
+  switching RADE off no longer waits on that worker.
+- **RADE heard-station SNR read low.** The heard list took the SNR at the
+  end-of-over frame, where RADE's running average is at its lowest, so it
+  read well below the station's typical SNR (2.3 dB against 4–5 dB live). It now lists the over's
+  average (tooltip: lowest and highest). The VFO SNR and the SNR sent to
+  FreeDV Reporter are rounded instead of truncated, which read up to 1 dB low.
 - **ANAN stream hijacked by LAN scanners.** Protocol 2 streams to whichever
   host last sent the radio a command, so a network scanner probing port 1024
   (Ubiquiti WiFiman here) diverted the IQ, mic and status streams until the

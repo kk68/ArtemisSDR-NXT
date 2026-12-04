@@ -451,25 +451,26 @@ void MainWindow::activateRADE(int sliceId)
         QTimer::singleShot(0, this, [this, sliceId] { applyRadeBandSideband(sliceId); });
     });
 
-    // Create RADE engine on a worker thread for multi-core utilization
-    if (!m_radeEngine) {
-        m_radeEngine = new RADEEngine;  // no parent — will be moved to worker thread
-        m_radeThread = new QThread(this);
-        m_radeThread->setObjectName("RADEEngine");
-        m_radeEngine->moveToThread(m_radeThread);
-        connect(m_radeThread, &QThread::finished, m_radeEngine, &QObject::deleteLater);
-        m_radeThread->start();
-    }
-    // start() must be invoked on the worker thread
-    bool ok = false;
+    // Start the engine HERE, on the UI thread, while nothing else can reach
+    // it (1-2 ms), and only then hand it to the worker. Activation used to
+    // create a fresh worker thread and wait for it to run start(): a new
+    // thread cannot run until Windows' loader lock is free, and a VST3
+    // plug-in loading on the bridge's UI thread holds that lock for its whole
+    // load (Clear.vst3 at startup, normally 4 s, sometimes 47-59 s). Switching
+    // RADE on inside that window froze the UI for 37 s (KK68 2026-12-03,
+    // engine start "took 37474 ms" ending the second Clear finished loading)
+    // and 49 s (2026-12-01). The worker is now created once and reused, and
+    // nothing here waits for it.
+    ensureRadeWorker();
+    if (m_radeEngine)
+        m_radeEngine->deleteLater();    // not expected: deactivateRADE() retires it
+    m_radeEngine = new RADEEngine;      // no parent, so it can move threads
     QElapsedTimer radeStartTimer;
     radeStartTimer.start();
-    QMetaObject::invokeMethod(m_radeEngine, [this, &ok]() {
-        ok = m_radeEngine->start();
-    }, Qt::BlockingQueuedConnection);
-    // Timing evidence for the one-off ~49 s UI freeze on activation (KK68,
-    // 2026-12-01 16:46): which blocking step took the time.
-    qCWarning(lcRade) << "RADE activation: engine start took" << radeStartTimer.elapsed() << "ms";
+    const bool ok = m_radeEngine->start();
+    qCInfo(lcRade) << "RADE activation: engine start took" << radeStartTimer.elapsed() << "ms";
+    if (ok)
+        m_radeEngine->moveToThread(m_radeThread);
     if (!ok) {
         qCWarning(lcRade) << "MainWindow: RADE engine failed to start — restoring slice state";
         deactivateRADE();
@@ -765,6 +766,27 @@ void MainWindow::activateRADE(int sliceId)
     qInfo() << "MainWindow: RADE mode activated on slice" << sliceId;
 }
 
+void MainWindow::ensureRadeWorker()
+{
+    if (m_radeThread)
+        return;
+    m_radeThread = new QThread(this);
+    m_radeThread->setObjectName(QStringLiteral("RADEEngine"));
+    m_radeThread->start();
+}
+
+void MainWindow::shutdownRadeWorker()
+{
+    if (!m_radeThread)
+        return;
+    // Deferred deletes posted to the thread (a retired engine) run as it ends.
+    m_radeThread->quit();
+    if (!m_radeThread->wait(2000))
+        qCWarning(lcRade) << "MainWindow: RADE worker did not stop within 2 s";
+    delete m_radeThread;
+    m_radeThread = nullptr;
+}
+
 void MainWindow::deactivateRADE()
 {
     // Capture slice ID before any field mutations below clear it.
@@ -857,16 +879,11 @@ void MainWindow::deactivateRADE()
                 m_radeDaxChannel, PanadapterStream::DaxConsumer::Rade);
             m_radeDaxChannel = 0;
         }
-        // Stop on the worker thread, then shut down the thread
-        QMetaObject::invokeMethod(m_radeEngine, &RADEEngine::stop,
-                                  Qt::BlockingQueuedConnection);
-        if (m_radeThread) {
-            m_radeThread->quit();
-            m_radeThread->wait(2000);
-            m_radeThread->deleteLater();
-            m_radeThread = nullptr;
-        }
-        m_radeEngine = nullptr;  // deleteLater handles actual deletion
+        // Retire the engine on its own thread without waiting for it: the
+        // destructor stops it after any audio already queued to it, and the
+        // worker thread stays up for the next activation (see activateRADE).
+        m_radeEngine->deleteLater();
+        m_radeEngine = nullptr;
     }
 
     stopFreeDvReporting(radeSliceId);

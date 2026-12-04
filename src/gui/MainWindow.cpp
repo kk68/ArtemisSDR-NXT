@@ -1909,6 +1909,10 @@ MainWindow::MainWindow(QWidget* parent)
             this, &MainWindow::onMuteAllSlicesToggle);
 
 #ifdef HAVE_RADE
+    // Bring the RADE worker up now, before VST plug-ins start loading on the
+    // bridge thread: a thread created while a plug-in DLL loads cannot run
+    // until the load ends (see activateRADE).
+    ensureRadeWorker();
     connect(m_appletPanel->rxApplet(), &RxApplet::radeActivated,
             this, [this](bool on, int sliceId) {
         if (on) activateRADE(sliceId);
@@ -2635,6 +2639,7 @@ MainWindow::~MainWindow()
 #ifdef HAVE_RADE
     if (m_radeSliceId >= 0)
         deactivateRADE();
+    shutdownRadeWorker();
 #endif
     // Network diagnostics polls AudioEngine once per second. Destroy the
     // modeless dialog before the audio worker is torn down so no queued refresh

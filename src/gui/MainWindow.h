@@ -1757,6 +1757,9 @@ private:
     bool m_radeEooPending{false};
     bool m_radeTxActive{false};
     void activateRADE(int sliceId);
+    // One RADE worker thread for the session; see activateRADE.
+    void ensureRadeWorker();
+    void shutdownRadeWorker();
     void deactivateRADE();
     void onRadeSliceModeChanged(const QString& mode);
     void applyRadeBandSideband(int sliceId);          // re-pick DIGL/DIGU after a band change

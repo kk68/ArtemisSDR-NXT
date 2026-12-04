@@ -623,7 +623,7 @@ void FreeDvClient::updateRxCallsign(const QString& callsign)
     sendEvent("rx_report", QJsonObject{
         {"callsign", m_rxCallsign},
         {"mode",     QString("RADEV1")},
-        {"snr",      static_cast<int>(m_lastSnr)}
+        {"snr",      qRound(m_lastSnr)}
     });
 }
 
@@ -636,7 +636,7 @@ void FreeDvClient::onSnrTimer()
     sendEvent("rx_report", QJsonObject{
         {"callsign", m_rxCallsign},
         {"mode",     QString("RADEV1")},
-        {"snr",      static_cast<int>(m_lastSnr)}
+        {"snr",      qRound(m_lastSnr)}
     });
 }
 

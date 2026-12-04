@@ -4221,7 +4221,7 @@ QWidget* NetworkDiagnosticsDialog::buildRadeTab()
     auto* heardPanel = makeDiagnosticsPanel("Heard Stations (end-of-over callsign)");
     m_radeHeardTable = new QTableWidget(0, 4, heardPanel);
     m_radeHeardTable->setObjectName(QStringLiteral("RadeHeardStationsTable"));
-    m_radeHeardTable->setHorizontalHeaderLabels({"Time", "Callsign", "SNR", "Frequency offset"});
+    m_radeHeardTable->setHorizontalHeaderLabels({"Time", "Callsign", "SNR (over avg)", "Frequency offset"});
     m_radeHeardTable->verticalHeader()->setVisible(false);
     m_radeHeardTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_radeHeardTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
@@ -4386,6 +4386,10 @@ void NetworkDiagnosticsDialog::updateRadePanel()
                 m_radeHeardTable->setItem(row, column, item);
             }
             item->setText(cells[column]);
+            item->setToolTip(column == 2
+                ? QStringLiteral("Average over the whole transmission; lowest %1 dB, highest %2 dB")
+                      .arg(h.snrMinDb, 0, 'f', 1).arg(h.snrMaxDb, 0, 'f', 1)
+                : QString());
         }
     }
 }

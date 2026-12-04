@@ -90,7 +90,7 @@ int main(int argc, char** argv)
     s.rxInputValid = true;
     s.rxPeakDbfs = -6.0;
     s.reporterState = 2;
-    s.heard.push_back({QStringLiteral("K0KOZ"), s.timestampMs, 4, 3.0f});
+    s.heard.push_back({QStringLiteral("K0KOZ"), s.timestampMs, 4.0f, 2.5f, 6.0f, 3.0f});
     radio.setRadeStats(s);
     QTest::qWait(1200);
 
@@ -116,6 +116,9 @@ int main(int argc, char** argv)
     check(heard && heard->rowCount() == 1 && heard->item(0, 1)
               && heard->item(0, 1)->text() == QStringLiteral("K0KOZ"),
           "heard callsign listed");
+    check(heard && heard->item(0, 2) && heard->item(0, 2)->text() == QStringLiteral("4.0 dB")
+              && heard->item(0, 2)->toolTip().contains(QStringLiteral("lowest 2.5 dB, highest 6.0 dB")),
+          "heard SNR is the over average, with its range in the tooltip");
 
     radio.clearRadeStats();
     QTest::qWait(1200);

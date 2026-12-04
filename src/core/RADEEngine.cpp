@@ -567,7 +567,9 @@ void RADEEngine::feedRxAudio(int channel, const QByteArray& pcm)
         emit syncChanged(synced);
     }
     if (synced) {
-        emit snrChanged(static_cast<float>(rade_snrdB_3k_est(m_rade)));
+        // The float estimate: rade_snrdB_3k_est() truncates toward zero, which
+        // read a whole dB low; displays and FreeDV Reporter round it instead.
+        emit snrChanged(m_rade->rx.snrdB_3k_est);
         emit freqOffsetChanged(static_cast<float>(rade_freq_offset(m_rade)));
     }
     emitStatsIfDue();

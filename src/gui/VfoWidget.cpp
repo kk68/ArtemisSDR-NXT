@@ -6840,7 +6840,7 @@ void VfoWidget::setRadeSnr(float snrDb)
         QString("QLabel { color: %1; font-size: 10px;"
                 " background: transparent; border: none; padding: 0; margin: 0; }")
             .arg(color));
-    m_radeSnrLabel->setText(QString("%1dB").arg(static_cast<int>(snrDb)));
+    m_radeSnrLabel->setText(QString("%1dB").arg(qRound(snrDb)));
 }
 
 void VfoWidget::setRadeFreqOffset(float hz)

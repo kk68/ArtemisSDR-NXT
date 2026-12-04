@@ -141,7 +141,8 @@ int main()
         check(s.overUwBits == 0, "frames without unique-word bits add none");
         check(!s.synced && s.syncedForSeconds == 0.0, "not synced after the end-of-over");
         check(s.heard.size() == 1 && s.heard.first().callsign == QStringLiteral("K0KOZ")
-                  && s.heard.first().snrDb == 5,
+                  && s.heard.first().snrDb == 5 && s.heard.first().snrMinDb == 3
+                  && s.heard.first().snrMaxDb == 7,
               "the decoded callsign is listed, upper-cased, with the over's SNR");
         check(std::fabs(s.sessionSeconds - (5 + 8 + 4 + 1) * 0.12) < 1e-9,
               "session time is counted in 120 ms modem frames");

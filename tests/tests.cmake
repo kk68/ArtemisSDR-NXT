@@ -4693,6 +4693,11 @@ target_include_directories(rade_stats_test PRIVATE src)
 target_link_libraries(rade_stats_test PRIVATE Qt6::Core)
 add_test(NAME rade_stats_test COMMAND rade_stats_test)
 
+add_executable(rigctl_extended_test tests/rigctl_extended_test.cpp)
+target_include_directories(rigctl_extended_test PRIVATE src)
+target_link_libraries(rigctl_extended_test PRIVATE aethercore Qt6::Core Qt6::Network)
+add_test(NAME rigctl_extended_test COMMAND rigctl_extended_test)
+
 add_executable(sunsdr_backend_test tests/sunsdr_backend_test.cpp)
 target_include_directories(sunsdr_backend_test PRIVATE src)
 target_link_libraries(sunsdr_backend_test PRIVATE aethercore Qt6::Core Qt6::Network)

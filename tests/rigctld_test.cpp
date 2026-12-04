@@ -490,6 +490,15 @@ void section2(RigctlClient& c, Runner& r, qint64 origFreq)
                                 [](const QString& l){ return l.startsWith(QLatin1String("RPRT")); });
     r.check(QStringLiteral("2.6  extended-mode response has echo, \"Frequency:\" label, and RPRT"),
             hasEcho && hasLabel && hasRprt, raw.join(QStringLiteral(" | ")));
+
+    // 2.9b '+' covers its own line only (Hamlib): the next plain command is
+    //      answered plainly. Ragtime probes meters with "+l" and then reads
+    //      the dial with a plain "f", accepting only a bare number.
+    raw = c.sendRaw(QStringLiteral("\\get_freq"), 1);
+    r.check(QStringLiteral("2.9b plain get_freq after a '+' command is a bare number"),
+            raw.size() == 1 && !raw.first().startsWith(QLatin1String("get_freq"))
+                && raw.first().toLongLong() > 0,
+            raw.join(QStringLiteral(" | ")));
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
