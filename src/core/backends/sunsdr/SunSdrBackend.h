@@ -278,6 +278,13 @@ private:
     std::unique_ptr<Resampler> m_rx2QResampler;
     std::unique_ptr<QTimer> m_firstIqTimer;
     std::unique_ptr<QTimer> m_sessionKeepaliveTimer;
+    // The 2 s heartbeat sends 0x18 only. 0x5A (state repeat) goes out only
+    // when the 0x1F telemetry has gone quiet (kTelemetryStaleMs), or always
+    // with ARTEMIS_SUNSDR_STATE_REPEAT=1 (the old behaviour, for A/B). See
+    // the timer in the constructor for why.
+    static constexpr qint64 kTelemetryStaleMs = 3000;
+    QElapsedTimer m_lastTelemetryClock;
+    bool m_alwaysStateRepeat = false;
     // Network diagnostics: SunSdrStream's per-second counters, mirrored onto
     // this thread and published once a second while connected (HL2 pattern).
     void publishLinkStats();

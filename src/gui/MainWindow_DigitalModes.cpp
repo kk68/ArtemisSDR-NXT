@@ -320,6 +320,15 @@ void MainWindow::refreshRttyDecodeState()
 
 
 #ifdef HAVE_RADE
+// Slice filter while RADE runs. RADE's 30 carriers sit at 750-2200 Hz
+// (rade_ofdm.c: 1500 Hz centre, 50 Hz spacing), each about +/-50 Hz wide,
+// and the receiver acquires up to +/-50 Hz off tune (RADE_ACQ_FRANGE). The
+// old 750-2250 Hz filter put its lower edge on the first carrier, cutting it
+// and more of it with any negative offset. RADE's own receive BPF is off
+// (rade_api_nopy.c), so this filter is the only band limit it gets.
+constexpr int kRadeFilterLowHz  = 600;
+constexpr int kRadeFilterHighHz = 2400;
+
 void MainWindow::activateRADE(int sliceId)
 {
     // Guard against duplicate activation (VfoWidget + RxApplet both selecting RADE)
@@ -413,9 +422,9 @@ void MainWindow::activateRADE(int sliceId)
     const int     prevFilterHigh = s->filterHigh();
     s->setMode(mode);
     if (mode == "DIGL")
-        s->setFilterWidth(-2250, -750);
+        s->setFilterWidth(-kRadeFilterHighHz, -kRadeFilterLowHz);
     else
-        s->setFilterWidth(750, 2250);
+        s->setFilterWidth(kRadeFilterLowHz, kRadeFilterHighHz);
 
     // Remember which slice and its previous mute state
     m_radeSliceId = sliceId;
@@ -918,9 +927,9 @@ void MainWindow::applyRadeBandSideband(int sliceId)
                       << cur << "->" << want;
     s->setMode(want);
     if (want == "DIGL")
-        s->setFilterWidth(-2250, -750);
+        s->setFilterWidth(-kRadeFilterHighHz, -kRadeFilterLowHz);
     else
-        s->setFilterWidth(750, 2250);
+        s->setFilterWidth(kRadeFilterLowHz, kRadeFilterHighHz);
 
     // The mode restored when RADE is switched off should match this band
     // too, otherwise leaving RADE on 80 m puts back the USB from 20 m.

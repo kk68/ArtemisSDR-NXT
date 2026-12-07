@@ -322,15 +322,36 @@ SunSdrBackend::SunSdrBackend(QObject* parent)
         }
     });
     m_sessionKeepaliveTimer->setInterval(2000);
+    m_alwaysStateRepeat = qEnvironmentVariableIntValue("ARTEMIS_SUNSDR_STATE_REPEAT") == 1;
     connect(m_sessionKeepaliveTimer.get(), &QTimer::timeout, this, [this]() {
         if (!m_connected) {
             return;
         }
         const std::array<std::uint8_t, 4> zero{};
-        // Live-session bundle: 0x5A has no payload, followed by the
-        // ordinary u32-zero 0x18 keepalive. Besides preserving
-        // the session, this keeps the radio's 0x1F telemetry subscription live.
-        m_control.sendUnacknowledged(Command::StateRepeat, 0, {});
+        // Heartbeat: the u32-zero 0x18 keepalive every 2 s.
+        //
+        // It used to be the old ArtemisSDR bundle 0x5A + 0x18 ("mimic what
+        // ExpertSDR3 sends periodically"). ExpertSDR does not: in the
+        // 2026-03-11 captures it sends nothing at all on 50001 for 20 s of
+        // idle, and the radio streams 1562.52 IQ datagrams/s to it with no
+        // sequence gaps, telemetry 47.6/s. With the 2 s 0x5A the radio sent
+        // this app 1557-1560/s, also gap-free, in every 60 s window logged
+        // (-0.23%): samples the radio never sent. That shortfall is the
+        // SunSDR RX chop the PortAudio rate matcher was built to hide, and it
+        // left RADE decoding a stream with a hole in about a third of its
+        // frames. 0x5A asks the radio to repeat its state; it is now sent
+        // only if telemetry stops, which is what it was kept for.
+        const bool telemetryStale = !m_lastTelemetryClock.isValid()
+            || m_lastTelemetryClock.elapsed() > kTelemetryStaleMs;
+        if (m_alwaysStateRepeat || telemetryStale) {
+            if (telemetryStale && !m_alwaysStateRepeat) {
+                qCInfo(lcSunSdrRx) << "SunSDR: no telemetry for"
+                                   << (m_lastTelemetryClock.isValid()
+                                           ? m_lastTelemetryClock.elapsed() : -1)
+                                   << "ms; sending state repeat (0x5A)";
+            }
+            m_control.sendUnacknowledged(Command::StateRepeat, 0, {});
+        }
         m_control.sendUnacknowledged(Command::Keepalive, 0, zero);
     });
     m_rx2TopologyTimer->setSingleShot(true);
@@ -1451,6 +1472,7 @@ void SunSdrBackend::disconnectRadio()
     publishRxRealtimeState();
     m_firstIqTimer->stop();
     m_sessionKeepaliveTimer->stop();
+    m_lastTelemetryClock.invalidate();
     m_linkStatsTimer->stop();
     m_pinger.stop();
     m_hardwarePttActive = false;
@@ -2144,6 +2166,7 @@ void SunSdrBackend::handleSliceAudio(int sliceId, const std::vector<float>& pcm)
 
 void SunSdrBackend::handleStreamTelemetry(const QByteArray& data)
 {
+    m_lastTelemetryClock.start();
     const auto bytes = std::span<const std::uint8_t>(
         reinterpret_cast<const std::uint8_t*>(data.constData()),
         static_cast<std::size_t>(data.size()));
