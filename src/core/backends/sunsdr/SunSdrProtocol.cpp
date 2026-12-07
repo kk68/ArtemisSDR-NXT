@@ -2,6 +2,7 @@
 #include "SunSdrTxProtocol.h"
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <cmath>
 #include <limits>
@@ -95,12 +96,30 @@ std::optional<CommandReply> decodeCommandReply(
                         get32(datagram, 10)};
 }
 
+namespace {
+std::atomic<double> g_frequencyCorrectionScale{1.0};
+}
+
+void setFrequencyCorrectionScale(double scale) noexcept
+{
+    g_frequencyCorrectionScale.store(
+        (std::isfinite(scale) && scale > 0.0) ? scale : 1.0, std::memory_order_relaxed);
+}
+
+double frequencyCorrectionScale() noexcept
+{
+    return g_frequencyCorrectionScale.load(std::memory_order_relaxed);
+}
+
 std::array<std::uint8_t, 8> encodeFrequency(double frequencyHz)
 {
     std::array<std::uint8_t, 8> payload{};
     if (!std::isfinite(frequencyHz) || frequencyHz < 0.0)
         return payload;
-    const auto tenths = static_cast<std::uint64_t>(frequencyHz * 10.0);
+    const double scale = frequencyCorrectionScale();
+    const auto tenths = scale == 1.0
+        ? static_cast<std::uint64_t>(frequencyHz * 10.0)
+        : static_cast<std::uint64_t>(std::llround(frequencyHz * scale * 10.0));
     for (int byte = 0; byte < 8; ++byte)
         payload[static_cast<std::size_t>(byte)] = static_cast<std::uint8_t>(tenths >> (8 * byte));
     return payload;

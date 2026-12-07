@@ -283,6 +283,12 @@ private:
     // with ARTEMIS_SUNSDR_STATE_REPEAT=1 (the old behaviour, for A/B). See
     // the timer in the constructor for why.
     static constexpr qint64 kTelemetryStaleMs = 3000;
+    // Host frequency calibration (Radio Setup -> Calibration, the ANAN/HL2
+    // contract): the crystal error in ppb, stored per radio, applied to every
+    // commanded frequency in sunsdr::encodeFrequency.
+    void applyFreqCalPpb(int ppb, bool persist);
+    int m_freqCalPpb = 0;
+    QString m_radioSerial;
     QElapsedTimer m_lastTelemetryClock;
     bool m_alwaysStateRepeat = false;
     // Network diagnostics: SunSdrStream's per-second counters, mirrored onto

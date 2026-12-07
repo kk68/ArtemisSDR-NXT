@@ -104,7 +104,14 @@ std::vector<std::uint8_t> encodeCommand(Command command,
                                         std::span<const std::uint8_t> payload);
 std::optional<CommandReply> decodeCommandReply(
     std::span<const std::uint8_t> datagram) noexcept;
+// Every RX and TX frequency the radio is commanded goes through here, so the
+// host frequency calibration is applied here once: the encoded value is
+// frequencyHz * frequencyCorrectionScale() (Hl2FreqCal::scaleForPpb of the
+// radio's crystal error). 1.0 when uncalibrated. Set by SunSdrBackend on
+// connect and on a Calibration-page change; one SunSDR session at a time.
 std::array<std::uint8_t, 8> encodeFrequency(double frequencyHz);
+void setFrequencyCorrectionScale(double scale) noexcept;
+double frequencyCorrectionScale() noexcept;
 std::array<std::uint8_t, 50> encodeStart(SampleRate rate,
                                          std::uint32_t requestedReceivers);
 std::vector<std::uint8_t> encodeRx2Enable(bool enabled);

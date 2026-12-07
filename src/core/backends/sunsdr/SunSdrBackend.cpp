@@ -1,6 +1,8 @@
 #include "SunSdrBackend.h"
 #include "core/backends/HostSpectrumCalibration.h"
 #include "core/LogManager.h"
+#include "core/backends/hl2/Hl2FreqCal.h"
+#include "core/RadioSettingsScope.h"
 
 #include <QJsonArray>
 #include "models/BandDefs.h"
@@ -666,6 +668,13 @@ RadioCapabilities SunSdrBackend::capabilities() const
     c.takesTxAudioOverSeam = true;
     c.hasTuner = false;
     c.hasAmplifier = false;
+    // Host frequency calibration (Radio Setup -> Calibration), as on the ANAN
+    // and HL2: the radio tunes off its own reference and nothing corrects it.
+    // nominalClockHz is only for the page's "effective clock" readout:
+    // 312.5 kS/s x 256.
+    c.hostFrequencyCalibration = true;
+    c.frequencyCalibrationNamespace = QStringLiteral("sunsdr");
+    c.nominalClockHz = 80'000'000.0;
     c.hasExternalPaControl = true;
     c.hasTxCfirControl = true;
     c.hasTxFilterControls = true;
@@ -1101,6 +1110,13 @@ void SunSdrBackend::connectRadio(const RadioConnectRequest& request)
     if (m_connected || m_connecting || m_control.isPending()) {
         return;
     }
+    // Before any frequency is commanded: every tune goes through
+    // sunsdr::encodeFrequency, which applies this radio's calibration.
+    m_radioSerial = request.serial;
+    applyFreqCalPpb(Hl2FreqCal::loadPpb(
+        RadioSettingsScope(QStringLiteral("sunsdr2dx"), m_radioSerial)), false);
+    qCInfo(lcSunSdrRx) << "SunSDR: frequency calibration" << m_freqCalPpb << "ppb, factor"
+                       << QString::number(frequencyCorrectionScale(), 'f', 9);
     if (m_dspSetupThread.joinable()) {
         if (m_dspSetupInFlight.load(std::memory_order_acquire)) {
             // A cancelled setup is still inside an FFTW plan it cannot leave.
@@ -1473,6 +1489,7 @@ void SunSdrBackend::disconnectRadio()
     m_firstIqTimer->stop();
     m_sessionKeepaliveTimer->stop();
     m_lastTelemetryClock.invalidate();
+    setFrequencyCorrectionScale(1.0);
     m_linkStatsTimer->stop();
     m_pinger.stop();
     m_hardwarePttActive = false;
@@ -3818,9 +3835,48 @@ void SunSdrBackend::submitTxAudio(const QByteArray& int16Stereo,
     }
 }
 
+void SunSdrBackend::applyFreqCalPpb(int ppb, bool persist)
+{
+    const int clamped = Hl2FreqCal::clampPpb(ppb);
+    const bool changed = clamped != m_freqCalPpb;
+    m_freqCalPpb = clamped;
+    setFrequencyCorrectionScale(Hl2FreqCal::scaleForPpb(clamped));
+    if (persist) {
+        Hl2FreqCal::savePpb(RadioSettingsScope(QStringLiteral("sunsdr2dx"), m_radioSerial),
+                            clamped);
+    }
+    // Re-command the receivers now, so a change on the Calibration page is
+    // heard at once rather than at the next tune. TX picks the scale up when
+    // it next keys (its carrier is commanded per over).
+    if (changed && m_connected && m_txSession.state() == TxSessionState::Rx) {
+        if (m_panCenterHz > 0.0)
+            tuneHardwareCenter(m_panCenterHz);
+        if (m_rx2Enabled && m_rx2PanCenterHz > 0.0)
+            m_control.sendEncodedUnacknowledged(encodeRx2Frequency(m_rx2PanCenterHz));
+    }
+}
+
 void SunSdrBackend::invokeExtension(const QString& ns, const QString& verb,
                                     quint64 requestId, const QVariant& arg)
 {
+    // Host frequency calibration, the HL2/ANAN contract: set persists,
+    // set_live applies without touching the store, get reports the state.
+    if (ns == QLatin1String("sunsdr")
+        && (verb == QLatin1String("freqcal.set") || verb == QLatin1String("freqcal.set_live"))) {
+        applyFreqCalPpb(arg.toInt(), verb == QLatin1String("freqcal.set"));
+        if (requestId != 0) emit extensionResult(requestId, QVariant(m_freqCalPpb));
+        return;
+    }
+    if (ns == QLatin1String("sunsdr") && verb == QLatin1String("freqcal.get")) {
+        if (requestId != 0) {
+            emit extensionResult(requestId, QVariantMap{
+                {QStringLiteral("ppb"), m_freqCalPpb},
+                {QStringLiteral("effectiveClockHz"), 80'000'000.0 * (1.0 + m_freqCalPpb / 1.0e9)},
+                {QStringLiteral("nominalClockHz"), 80'000'000.0},
+                {QStringLiteral("scale"), frequencyCorrectionScale()}});
+        }
+        return;
+    }
     if (ns == QLatin1String("sunsdr") && verb == QLatin1String("autoAttMode")) {
         m_autoAtt.setMode(StepAttenuatorController::modeFromName(arg.toString(), m_autoAtt.mode()));
         if (3 - m_autoAtt.targetLevel() != m_frontEndState) {
