@@ -3,19 +3,23 @@
 #include "models/RadioModel.h"
 #include "models/SliceModel.h"
 
+#include <QAbstractSocket>
+
 namespace AetherSDR {
 
-SmartCatSession::SmartCatSession(QTcpSocket* socket, RadioModel* model,
+SmartCatSession::SmartCatSession(QIODevice* device, RadioModel* model,
                                  int vfoA, int vfoB, bool flexExtensions,
                                  QObject* parent)
     : QObject(parent)
     , m_protocol(model, vfoA, vfoB, flexExtensions)
-    , m_socket(socket)
+    , m_device(device)
     , m_model(model)
 {
-    connect(socket, &QTcpSocket::readyRead,    this, &SmartCatSession::onReadyRead);
-    connect(socket, &QTcpSocket::disconnected, this, &SmartCatSession::onDisconnected);
-    socket->setParent(this);
+    connect(device, &QIODevice::readyRead, this, &SmartCatSession::onReadyRead);
+    // A serial port has no "disconnected": it lasts until the CAT port stops.
+    if (auto* socket = qobject_cast<QAbstractSocket*>(device))
+        connect(socket, &QAbstractSocket::disconnected, this, &SmartCatSession::onDisconnected);
+    device->setParent(this);
 }
 
 SmartCatSession::~SmartCatSession()
@@ -26,13 +30,13 @@ SmartCatSession::~SmartCatSession()
 
 void SmartCatSession::send(const QString& data)
 {
-    if (m_socket && m_socket->isOpen())
-        m_socket->write(data.toUtf8());
+    if (m_device && m_device->isOpen())
+        m_device->write(data.toUtf8());
 }
 
 void SmartCatSession::onReadyRead()
 {
-    m_buffer.append(m_socket->readAll());
+    m_buffer.append(m_device->readAll());
 
     int pos;
     while ((pos = m_buffer.indexOf(';')) >= 0) {

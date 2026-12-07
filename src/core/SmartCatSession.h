@@ -3,7 +3,7 @@
 #include "SmartCatProtocol.h"
 
 #include <QObject>
-#include <QTcpSocket>
+#include <QIODevice>
 #include <QByteArray>
 
 namespace AetherSDR {
@@ -11,9 +11,10 @@ namespace AetherSDR {
 class RadioModel;
 class SliceModel;
 
-// Per-connection TCP session for the SmartSDR CAT protocol.
+// Per-connection session for the SmartSDR CAT protocol.
 //
-// Wraps SmartCatProtocol (pure request/response) with TCP socket I/O and
+// Wraps SmartCatProtocol (pure request/response) with the connection's I/O
+// (a TCP socket, or a serial port such as one end of a virtual COM pair) and
 // AI mode — the async push of FA/MD updates when slice state changes.
 //
 // The flexExtensions flag selects whether ZZ-prefixed commands are accepted;
@@ -22,7 +23,7 @@ class SmartCatSession : public QObject {
     Q_OBJECT
 
 public:
-    explicit SmartCatSession(QTcpSocket* socket, RadioModel* model,
+    explicit SmartCatSession(QIODevice* device, RadioModel* model,
                              int vfoA = 0, int vfoB = -1,
                              bool flexExtensions = true,
                              QObject* parent = nullptr);
@@ -44,7 +45,7 @@ private:
     SliceModel* vfoA() const;
 
     SmartCatProtocol m_protocol;
-    QTcpSocket*      m_socket;
+    QIODevice*       m_device;
     RadioModel*      m_model;
     QByteArray       m_buffer;
     bool             m_aiEnabled{false};

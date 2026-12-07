@@ -67,6 +67,7 @@ private:
         QComboBox* vfoACombo{nullptr};
         QComboBox* vfoBCombo{nullptr};
         QLabel*    ptyLabel{nullptr};
+        QComboBox* serialCombo{nullptr};  // Windows: a COM port served too
         QLabel*    clientLabel{nullptr};
     };
 

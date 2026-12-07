@@ -5864,6 +5864,8 @@ void MainWindow::applyCatPortCount()
             catPort(i)->setDialect(dial);
             catPort(i)->setVfoA(s.value(prefix + "VfoA", "0").toInt());
             catPort(i)->setVfoB(s.value(prefix + "VfoB", "-1").toInt());
+            catPort(i)->setSerialPort(s.value(prefix + "Serial", "").toString());
+            catPort(i)->setSerialBaud(s.value(prefix + "SerialBaud", "115200").toInt());
             catPort(i)->start(static_cast<quint16>(portNum));
         } else if (!shouldRun && catPort(i)->isRunning()) {
             catPort(i)->stop();

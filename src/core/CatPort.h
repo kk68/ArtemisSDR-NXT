@@ -4,6 +4,7 @@
 #include <QList>
 #include <QString>
 
+class QIODevice;
 class QTcpServer;
 class QTcpSocket;
 class QSocketNotifier;
@@ -29,6 +30,12 @@ inline bool dialectSupportsVfoB(CatDialect d) { return d != CatDialect::Rigctld;
 
 // Unified CAT port: one TCP server + one PTY (non-Windows), any dialect.
 // Replaces the separate RigctlServer / SmartCatServer / RigctlPty hierarchy.
+//
+// It can also serve a serial port, in the same dialect, alongside the TCP
+// server. That is how a program that only talks to a COM port (Winlink
+// Express, N1MM, older loggers) reaches it on Windows, where there is no PTY:
+// it opens one end of a virtual COM pair (com0com, VSPE) and this port the
+// other.
 //
 // Dialect and VFO assignments must be set before calling start().
 // They cannot be changed while the port is running (per SmartSDR for Mac UX).
@@ -56,6 +63,15 @@ public:
     void       setVfoB(int idx)         { m_vfoB = idx; }
     int        vfoA() const             { return m_vfoA; }
     int        vfoB() const             { return m_vfoB; }
+    // Serial port to serve as well ("COM1"), empty for none.
+    void       setSerialPort(const QString& name) { m_serialName = name; }
+    QString    serialPort() const       { return m_serialName; }
+    void       setSerialBaud(int baud)  { m_serialBaud = baud; }
+    int        serialBaud() const       { return m_serialBaud; }
+
+    // Whether the serial port is open, and why not when it could not be.
+    bool       serialOpen() const       { return m_serialDevice != nullptr; }
+    QString    serialError() const      { return m_serialError; }
 
     // Per-user symlink path for the PTY slave device (GHSA-qxhr-cwrc-pvrm).
     // Mirrors RigctlPty::defaultSymlinkPath() — same platform/path logic.
@@ -66,6 +82,7 @@ public:
 signals:
     void clientCountChanged(int count);
     void ptyPathChanged(const QString& path);
+    void serialStatusChanged();
 
 private slots:
     void onNewConnection();
@@ -80,10 +97,13 @@ private slots:
 private:
     void startPty();
     void stopPty();
+    void startSerial();
+    // One client on a connected TCP socket or the open serial port.
+    void attachClient(QIODevice* device);
 
     // Rigctld client state (inline, mirrors former RigctlServer)
     struct RigctlClient {
-        QTcpSocket*     socket{nullptr};
+        QIODevice*      socket{nullptr};  // a TCP socket or the serial port
         RigctlProtocol* protocol{nullptr};
         QByteArray      buffer;
     };
@@ -93,6 +113,10 @@ private:
     int                     m_vfoA{0};
     int                     m_vfoB{kVfoNone};
     QString                 m_symlinkPath;
+    QString                 m_serialName;
+    int                     m_serialBaud{115200};
+    QIODevice*              m_serialDevice{nullptr};  // owned by its client
+    QString                 m_serialError;
 
     QTcpServer*             m_tcpServer{nullptr};
     QList<RigctlClient>     m_rigctlClients;

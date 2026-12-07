@@ -229,6 +229,7 @@ QString SmartCatProtocol::processCommandImpl(const QString& cmd)
         if (name == "FB") return cmdFB(arg);
         if (name == "FW") return cmdFW(arg);
         if (name == "MD") return cmdMD(arg);
+        if (name == "DA") return cmdDA(arg);
         if (name == "IF") return cmdIF();
         if (name == "AI") {
             // AI query — report state; session handles wiring
@@ -353,6 +354,35 @@ QString SmartCatProtocol::cmdMD(const QString& arg)
     if (arg.size() != 1) return "?;";
     a->setMode(kenwoodToSSDR(arg[0]));
     return {};
+}
+
+// ── DA — data mode on/off (TS-590S / TS-890S / TS-990S) ─────────────────────
+//
+// These Kenwoods select a data mode as the voice sideband plus DA1: Winlink
+// Express's TS-590S driver sends "MD2;DA1;" for USB Digital. MD2 alone sets
+// USB, so without DA the slice would drop from DIGU to USB. DA1 turns the
+// sideband into its data mode (USB -> DIGU, LSB -> DIGL), DA0 back; any
+// other mode is left as it is. Read: DA1 while in DIGU or DIGL.
+
+QString SmartCatProtocol::cmdDA(const QString& arg)
+{
+    SliceModel* a = sliceA();
+    if (!a) return "?;";
+    const QString mode = a->mode();
+    if (arg.isEmpty())
+        return (mode == "DIGU" || mode == "DIGL") ? QStringLiteral("DA1;")
+                                                  : QStringLiteral("DA0;");
+    if (arg == "1") {
+        if (mode == "USB") a->setMode("DIGU");
+        else if (mode == "LSB") a->setMode("DIGL");
+        return {};
+    }
+    if (arg == "0") {
+        if (mode == "DIGU") a->setMode("USB");
+        else if (mode == "DIGL") a->setMode("LSB");
+        return {};
+    }
+    return "?;";
 }
 
 // ── ZZMD — mode get/set (ZZ 2-digit) ─────────────────────────────────────────

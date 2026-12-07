@@ -16,6 +16,9 @@
 #include <QMenu>
 #include <QPushButton>
 #include <QScrollArea>
+#ifdef HAVE_SERIALPORT
+#include <QSerialPortInfo>
+#endif
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -337,6 +340,8 @@ void CatControlApplet::buildTableRows()
     addHdr("VFO B",    42, hcol++, Qt::AlignHCenter | Qt::AlignVCenter);
 #ifndef Q_OS_WIN
     addHdr("PTY",       0, hcol++);  // no fixed width — column stretches
+#else
+    addHdr("Serial",   74, hcol++);
 #endif
     addHdr("Clients",  48, hcol++);
 
@@ -444,6 +449,46 @@ void CatControlApplet::buildTableRows()
                 });
 #else
         row.ptyLabel->hide();
+
+        // Serial port served in this dialect as well as TCP: the free end of
+        // a virtual COM pair (com0com, VSPE) whose other end a COM-only
+        // program such as Winlink Express opens.
+        row.serialCombo = new QComboBox;
+        ThemeManager::instance().applyStyleSheet(row.serialCombo, kComboStyle);
+        row.serialCombo->setFixedWidth(74);
+        {
+            const QString saved = settings.value(prefix + "Serial", "").toString();
+            QSignalBlocker b(row.serialCombo);
+            row.serialCombo->addItem(QStringLiteral("—"), QString());
+#ifdef HAVE_SERIALPORT
+            for (const QSerialPortInfo& info : QSerialPortInfo::availablePorts())
+                row.serialCombo->addItem(info.portName(), info.portName());
+#endif
+            // Keep a saved port that is absent now (a USB adapter unplugged).
+            if (!saved.isEmpty() && row.serialCombo->findData(saved) < 0)
+                row.serialCombo->addItem(saved, saved);
+            row.serialCombo->setCurrentIndex(qMax(0, row.serialCombo->findData(saved)));
+        }
+        if (m_ports[i]) {
+            auto updateSerial = [this, i]() {
+                if (i >= m_rows.size() || !m_rows[i].serialCombo) return;
+                const CatPort* p = m_ports[i];
+                QString tip = QStringLiteral(
+                    "Also serve this dialect on a COM port, for programs that only "
+                    "talk to a serial port. With a virtual COM pair, pick the end "
+                    "the other program does not use (pair COM1-COM2, program on "
+                    "COM2: pick COM1). %1 baud, 8N1. Set it with the port off.")
+                    .arg(p->serialBaud());
+                if (!p->serialError().isEmpty())
+                    tip = QStringLiteral("Could not open %1: %2\n\n%3")
+                              .arg(p->serialPort(), p->serialError(), tip);
+                else if (p->serialOpen())
+                    tip = QStringLiteral("Serving %1.\n\n%2").arg(p->serialPort(), tip);
+                m_rows[i].serialCombo->setToolTip(tip);
+            };
+            updateSerial();
+            connect(m_ports[i], &CatPort::serialStatusChanged, this, updateSerial);
+        }
 #endif
 
         // Clients label
@@ -471,6 +516,8 @@ void CatControlApplet::buildTableRows()
         m_grid->addWidget(row.vfoBCombo,    i+1, col++);
 #ifndef Q_OS_WIN
         m_grid->addWidget(row.ptyLabel,     i+1, col++);
+#else
+        m_grid->addWidget(row.serialCombo,  i+1, col++);
 #endif
         m_grid->addWidget(row.clientLabel,  i+1, col++);
 
@@ -510,6 +557,13 @@ void CatControlApplet::buildTableRows()
                     applyRowToSettings(capturedI);
                     emit configChanged();
                 });
+
+        if (row.serialCombo)
+            connect(row.serialCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+                    this, [this, capturedI](int) {
+                        applyRowToSettings(capturedI);
+                        emit configChanged();
+                    });
 
         m_rows.append(row);
         updateRowLocked(i);
@@ -554,6 +608,8 @@ void CatControlApplet::updateRowLocked(int row)
     r.dialectCombo->setEnabled(!locked);
     r.vfoACombo->setEnabled(!locked);
     r.vfoBCombo->setEnabled(!locked && supportsVfoB);
+    if (r.serialCombo)
+        r.serialCombo->setEnabled(!locked);
 }
 
 // Restore the row's VFO B selector to the saved value when the (new) dialect
@@ -588,6 +644,8 @@ void CatControlApplet::applyRowToSettings(int row)
 
     s.setValue(prefix + "Enabled", r.enableCheck->isChecked() ? "True" : "False");
     s.setValue(prefix + "Port",    r.portEdit->text());
+    if (r.serialCombo)
+        s.setValue(prefix + "Serial", r.serialCombo->currentData().toString());
 
     const auto dialect = static_cast<CatDialect>(r.dialectCombo->currentData().toInt());
     const QString dialectKey = (dialect == CatDialect::TS2000)  ? "TS2000"

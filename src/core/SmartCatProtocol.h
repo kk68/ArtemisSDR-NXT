@@ -53,6 +53,7 @@ private:
     QString cmdFA(const QString& arg);
     QString cmdFB(const QString& arg);
     QString cmdMD(const QString& arg);
+    QString cmdDA(const QString& arg);
     QString cmdZZMD(const QString& arg);
     QString cmdZZME(const QString& arg);
     QString cmdIF();

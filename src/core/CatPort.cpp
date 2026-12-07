@@ -7,12 +7,16 @@
 
 #include <utility>
 
+#include <QAbstractSocket>
 #include <QDir>
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QSocketNotifier>
+#ifdef HAVE_SERIALPORT
+#include <QSerialPort>
+#endif
 
 #ifndef Q_OS_WIN
 #include <unistd.h>
@@ -79,6 +83,7 @@ bool CatPort::start(quint16 port)
             this, &CatPort::onNewConnection);
 
     startPty();
+    startSerial();
 
     qCInfo(lcCat) << "CatPort: listening on port" << port
                   << "dialect" << static_cast<int>(m_dialect);
@@ -95,10 +100,18 @@ void CatPort::stop()
     // first prevents that re-entrant mutation and the double-free it causes.
     // Also fixes the original UAF: Qt parents sockets to m_tcpServer, so
     // delete m_tcpServer frees them — abort() after that is a use-after-free.
+    const bool hadSerial = m_serialDevice != nullptr;
     auto clients = std::exchange(m_rigctlClients, {});
     for (auto& c : clients) {
         QObject::disconnect(c.socket, nullptr, this, nullptr);
-        c.socket->abort();
+        if (auto* socket = qobject_cast<QAbstractSocket*>(c.socket)) {
+            socket->abort();
+        } else {
+            c.socket->close();      // the serial port: ours to delete
+            if (c.socket == m_serialDevice)
+                m_serialDevice = nullptr;
+            delete c.socket;
+        }
         delete c.protocol;
     }
 
@@ -108,10 +121,18 @@ void CatPort::stop()
         m_tcpServer = nullptr;
     }
 
-    // Close all SmartCAT sessions (sessions own their sockets)
-    for (auto* s : m_catSessions)
+    // Close all SmartCAT sessions (sessions own their sockets, and the
+    // serial port when it is one of them). Close a serial port now rather
+    // than at the deferred delete, so it can be opened again at once.
+    for (auto* s : m_catSessions) {
+        if (m_serialDevice && m_serialDevice->parent() == s)
+            m_serialDevice->close();
         s->deleteLater();
+    }
     m_catSessions.clear();
+    m_serialDevice = nullptr;
+    if (hadSerial)
+        emit serialStatusChanged();
 
     emit clientCountChanged(0);
 }
@@ -149,23 +170,28 @@ void CatPort::onNewConnection()
 {
     QTcpSocket* socket = m_tcpServer->nextPendingConnection();
     if (!socket) return;
+    attachClient(socket);
+}
 
+void CatPort::attachClient(QIODevice* device)
+{
     if (m_dialect == CatDialect::Rigctld) {
         RigctlClient c;
-        c.socket   = socket;
+        c.socket   = device;
         c.protocol = new RigctlProtocol(m_model);
         c.protocol->setSliceIndex(m_vfoA);
         m_rigctlClients.append(c);
 
-        connect(socket, &QTcpSocket::readyRead,
+        connect(device, &QIODevice::readyRead,
                 this, &CatPort::onRigctlData);
-        connect(socket, &QTcpSocket::disconnected,
-                this, &CatPort::onRigctlDisconnected);
+        if (auto* socket = qobject_cast<QAbstractSocket*>(device))
+            connect(socket, &QAbstractSocket::disconnected,
+                    this, &CatPort::onRigctlDisconnected);
 
         qCInfo(lcCat) << "CatPort: rigctld client connected on port" << port();
     } else {
         bool flex = (m_dialect == CatDialect::FlexCAT);
-        auto* session = new SmartCatSession(socket, m_model,
+        auto* session = new SmartCatSession(device, m_model,
                                             m_vfoA, m_vfoB, flex, this);
         m_catSessions.append(session);
 
@@ -179,11 +205,46 @@ void CatPort::onNewConnection()
     emit clientCountChanged(clientCount());
 }
 
+// ── Serial port ─────────────────────────────────────────────────────────────
+
+void CatPort::startSerial()
+{
+    m_serialError.clear();
+    if (m_serialName.isEmpty()) {
+        emit serialStatusChanged();
+        return;
+    }
+#ifdef HAVE_SERIALPORT
+    auto* serial = new QSerialPort(m_serialName);
+    serial->setBaudRate(m_serialBaud);
+    serial->setDataBits(QSerialPort::Data8);
+    serial->setParity(QSerialPort::NoParity);
+    serial->setStopBits(QSerialPort::OneStop);
+    serial->setFlowControl(QSerialPort::NoFlowControl);
+    if (!serial->open(QIODevice::ReadWrite)) {
+        m_serialError = serial->errorString();
+        qCWarning(lcCat) << "CatPort: could not open serial port" << m_serialName
+                         << m_serialError;
+        delete serial;
+        emit serialStatusChanged();
+        return;
+    }
+    m_serialDevice = serial;
+    qCInfo(lcCat) << "CatPort: serving" << m_serialName << "at" << m_serialBaud
+                  << "baud, dialect" << static_cast<int>(m_dialect);
+    attachClient(serial);
+#else
+    m_serialError = QStringLiteral("this build has no serial port support");
+    qCWarning(lcCat) << "CatPort:" << m_serialName << m_serialError;
+#endif
+    emit serialStatusChanged();
+}
+
 // ── Rigctld TCP I/O ──────────────────────────────────────────────────────────
 
 void CatPort::onRigctlData()
 {
-    auto* socket = qobject_cast<QTcpSocket*>(sender());
+    auto* socket = qobject_cast<QIODevice*>(sender());
     if (!socket) return;
 
     for (auto& c : m_rigctlClients) {
