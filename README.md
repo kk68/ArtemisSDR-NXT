@@ -2,7 +2,7 @@
 
 *Open source. Native protocols. One app for SunSDR2, ANAN and more.*
 
-**Current version: v1.0.2**
+**Current version: v1.0.3**
 
 ⬇️ [**Download Latest Release**](https://github.com/kk68/ArtemisSDR-NXT/releases/latest)  ·  📘 [**Quick Start Guide**](START_HERE.md)  ·  📝 [What's new](CHANGELOG.md)  ·  💬 [Discussions](https://github.com/kk68/ArtemisSDR-NXT/discussions)  ·  🐛 [Issues](https://github.com/kk68/ArtemisSDR-NXT/issues)
 
@@ -20,6 +20,21 @@ ArtemisSDR-NXT is maintained by Kosta Kanchev (K0KOZ). It is based on
 client by Jeremy (KK7GWY) and the AetherSDR contributors, and is released under
 the GPL v3. It is the C++ successor to K0KOZ's Thetis-based
 [ArtemisSDR](https://github.com/kk68/ArtemisSDR).
+
+### What's new in v1.0.3
+
+- **FreeDV RADE works properly on the SunSDR2 DX**: the radio no longer
+  drops about 0.23% of its receive samples (a 2-second heartbeat command was
+  costing them), and the RADE filter now clears all of its carriers.
+- **SunSDR frequency calibration**: Radio Setup → Calibration → Frequency
+  Calibration now corrects the SunSDR's reference, as on the ANAN and HL2.
+- **FreeDV / RADE page in Network Diagnostics**: SNR, frequency and clock
+  offset, bit errors, per-over stats and a heard-stations list.
+- **CAT over a COM port** (Windows, with a virtual COM pair) alongside TCP,
+  Kenwood `DA` for data modes, and Ragtime working over rigctld.
+- **Fixes**: ANAN receive audio stays silent 250 ms after unkey, the ANAN
+  stream recovers at once from LAN scanners, no 4 fps display throttle on
+  SunSDR/ANAN, and no UI freeze when RADE starts soon after launch.
 
 ### What's new in v1.0.2
 

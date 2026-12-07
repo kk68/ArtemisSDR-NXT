@@ -5,7 +5,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [1.0.3] — 2026-12-07
+
 ### Added
+- **SunSDR2 DX frequency calibration.** The Calibration page's Frequency
+  Calibration (crystal error in ppb, stored per radio) now applies to the
+  SunSDR as on the ANAN and HL2, to RX1, RX2 and the TX carrier; a change
+  re-tunes at once. On the bench SunSDR, -1468 ppb brought RADE's offset on a
+  20 m station from +30.5 Hz to +11 Hz, in line with the calibrated ANAN.
+- **CAT on a COM port.** Each CAT port can also serve a serial port in its
+  dialect (Windows: one end of a com0com / VSPE virtual pair) for COM-only
+  programs such as Winlink Express and N1MM. New Serial column in the CAT
+  table; 115200 8N1 by default. Not yet run end to end with Winlink.
+- **Kenwood DA** (TS-590S/890S/990S): DA1 turns USB/LSB into DIGU/DIGL, DA0
+  back, as Winlink's TS-590S driver sends for USB Digital.
 - **FreeDV / RADE page in Network Diagnostics.** The figures of FreeDV's Stats
   window, measured by this app's own RADE decoder and encoder, so they read the
   same on every radio (SunSDR, ANAN, HL2, Flex). The page appears once RADE
@@ -28,6 +41,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
     dB), and chart axes on round values.
 
 ### Fixed
+- **SunSDR2 DX lost 0.23% of its receive samples.** A state-repeat command
+  sent every 2 s as a heartbeat made the radio send 1557-1560 IQ packets/s
+  instead of 1562.5, with no sequence gap to show it: a hole in about a third
+  of RADE's 120 ms frames. ExpertSDR sends no such heartbeat. It now goes out
+  only if telemetry stops for 3 s; verified at 1562.52/s live.
+- **RADE receive filter cut its lowest carrier.** The slice filter was
+  750-2250 Hz with RADE's carriers at 750-2200 Hz; now 600-2400 Hz.
+- **ANAN receive blast after unkey.** The first ~100 ms of receive audio
+  after unkey came out about 11 dB over full scale (clipping Data2G, WSJT-X
+  and the speaker). Receive audio now stays silent until 250 ms after the
+  transmit drain. Not yet re-measured on air.
 - **Ragtime could not read the dial over the rigctld CAT port.** A '+'
   (extended response) prefix stayed on for the rest of the connection
   instead of covering only its own command, as in Hamlib's rigctld. Ragtime
