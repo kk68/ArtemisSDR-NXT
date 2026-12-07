@@ -33,7 +33,7 @@ void AnanBackend::initializeExtraReceivers()
         connect(&m_extra[id].dsp, &hl2::Hl2RxDsp::audioReady, this,
             [this, id](const std::vector<float>& pcm) {
                 if (!m_extra[id].running.load(std::memory_order_acquire)) { return; }
-                if (m_txMuteRx.load(std::memory_order_acquire)) {
+                if (rxAudioSilenced()) {
                     m_extra[id].audio.clear();
                     return;
                 }
@@ -117,7 +117,7 @@ void AnanBackend::processRxWindow(int window, const std::vector<std::complex<flo
 
 void AnanBackend::mixExtraAudio(std::vector<float>& mixed)
 {
-    const bool tx = m_txMuteRx.load(std::memory_order_acquire);
+    const bool tx = rxAudioSilenced();
     for (int id = 1; id < kSliceCount; ++id) {
         if (!m_extra[id].running.load(std::memory_order_acquire)) { continue; }
         auto& queue = m_extra[id].audio;

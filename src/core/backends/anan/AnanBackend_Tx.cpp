@@ -957,8 +957,21 @@ bool AnanBackend::stopDrainAndFlush() noexcept
     QMetaObject::invokeMethod(m_client.get(), [this] {
         for (int id = 1; id < kSliceCount; ++id) { m_extra[id].audio.clear(); }
     }, Qt::BlockingQueuedConnection);
+    m_rxSettleUntilNs.store(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            (std::chrono::steady_clock::now() + kRxSettleAfterUnkey).time_since_epoch()).count(),
+        std::memory_order_release);
     m_txMuteRx.store(false, std::memory_order_release);
     return true;
+}
+
+bool AnanBackend::rxAudioSilenced() const noexcept
+{
+    if (m_txMuteRx.load(std::memory_order_acquire)) return true;
+    const std::int64_t until = m_rxSettleUntilNs.load(std::memory_order_acquire);
+    return until != 0
+        && std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count() < until;
 }
 
 // ── DUC stream ──────────────────────────────────────────────────────────────

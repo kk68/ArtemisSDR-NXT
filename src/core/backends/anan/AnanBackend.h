@@ -44,6 +44,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <complex>
 #include <deque>
 #include <memory>
@@ -570,6 +571,14 @@ private:
     std::atomic<bool> m_txAudioAdmitted{false};
     std::atomic<bool> m_txCarrierOn{false};
     std::atomic<bool> m_txMuteRx{false};
+    // Receive audio stays silent this long after unkey. While keyed the
+    // receiver runs on the ADC behind the thrown T/R relay; the first audio
+    // after unkey came out as a ~100 ms blast about 11 dB over full scale
+    // (measured on TCI, 2026-12-04, at every Data2G burst end), which
+    // latched Data2G's CLIP and would reach WSJT-X, fldigi or the speaker.
+    static constexpr std::chrono::milliseconds kRxSettleAfterUnkey{250};
+    std::atomic<std::int64_t> m_rxSettleUntilNs{0};  // steady_clock
+    bool rxAudioSilenced() const noexcept;
     // MON is producing on the RX audio bus. Read on the receive thread by
     // handleAudio(), which must then stop emitting its silenced frames or
     // the two producers interleave and the monitor plays time-stretched.

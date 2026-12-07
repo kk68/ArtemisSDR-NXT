@@ -1796,12 +1796,14 @@ void AnanBackend::handleAudio(const std::vector<float>& pcm)
         && m_txMonitorOn.load(std::memory_order_acquire)) {
         return;
     }
-    if (!m_txMuteRx.load(std::memory_order_acquire)) { emit sliceAudioFrameReady(0, floatBytes(pcm)); }
+    const bool silenced = rxAudioSilenced();   // keyed, or settling after unkey
+    if (!silenced) { emit sliceAudioFrameReady(0, floatBytes(pcm)); }
     m_audioMix.assign(pcm.size(), 0.0f);
     // While keyed the receiver still runs (the spectrum stays useful) but
     // its audio is silenced: what the ADC hears with the T/R relay over
-    // is the transmitter, and that must not reach the speakers.
-    if (!m_txMuteRx.load(std::memory_order_acquire)) {
+    // is the transmitter, and that must not reach the speakers. Silenced a
+    // little past unkey too, while the receiver settles (kRxSettleAfterUnkey).
+    if (!silenced) {
         const float gain = m_mixGain[0].load();
         const int pan = m_mixPan[0].load();
         const float left = gain * (pan <= 50 ? 1.0f : (100 - pan) / 50.0f);
