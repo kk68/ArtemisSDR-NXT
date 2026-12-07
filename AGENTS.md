@@ -321,6 +321,13 @@ other three stale:
 
 `ROADMAP.md`'s "Current cycle" heading names the release too.
 
+**A bump / rebuild / publish includes the local binary.** `rebuild-installer-cpu.ps1`
+builds only `build-windows-cpu` → `..\..\output\ArtemisSDR-NXT-cpu`; the
+operator's everyday binary in `..\..\output\ArtemisSDR-NXT` is a separate build
+and keeps the old version until `rebuild-and-launch.ps1 -NoLaunch` (or `.sh`)
+is run too. Rebuild both, and confirm the local exe shows the new version,
+before calling a release done.
+
 Leave every *historical* mention alone. "shipped v26.7.4" and "(v26.7.4)" are
 statements about when something landed and stay true forever, so a blanket
 find-and-replace across a version bump silently corrupts them.
