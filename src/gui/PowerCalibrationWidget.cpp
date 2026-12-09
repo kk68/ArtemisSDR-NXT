@@ -71,7 +71,7 @@ PowerCalibrationWidget::PowerCalibrationWidget(
     auto* instructions = new QLabel(
         tr("1. Connect the radio and a wattmeter to a suitable dummy load.\n"
            "2. Select Automatic for an LP-500/700, or Manual for any external meter.\n"
-           "3. Confirm the safe load and start. Aether keys each drive step and waits three "
+           "3. Confirm the safe load and start. ArtemisSDR-NXT keys each drive step and waits three "
            "seconds. In Manual mode, enter the stable watts and SWR shown by your meter."));
     instructions->setWordWrap(true);
     theme.applyStyleSheet(instructions,
@@ -309,7 +309,7 @@ void PowerCalibrationWidget::startCalibration()
     if (QMessageBox::question(
             this, m_manualMode ? tr("Manual TUNE Calibration")
                                : tr("Automatic TUNE Calibration"),
-            tr("Aether will transmit short carriers up to %1% drive. Confirm every "
+            tr("ArtemisSDR-NXT will transmit short carriers up to %1% drive. Confirm every "
                "reading stays below %2 W and SWR %3. Continue?")
                 .arg(m_maxDrive->value()).arg(m_maxWatts->value(), 0, 'f', 1)
                 .arg(m_maxSwr->value(), 0, 'f', 2)) != QMessageBox::Yes) {

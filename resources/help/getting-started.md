@@ -35,7 +35,7 @@ If nothing appears in the discovered list:
 1. Confirm the radio and computer are on the same network segment.
 2. Check that guest Wi-Fi isolation, VPN software, or firewall rules are not blocking discovery.
 3. Try `Connect by IP` if you know the radio's address or are reaching it through a VPN.
-4. Open `Settings -> Network...` for diagnostics if discovery still fails.
+4. Open `Tools -> Network...` for diagnostics if discovery still fails.
 
 ### SmartLink remote connection
 

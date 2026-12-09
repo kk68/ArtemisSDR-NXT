@@ -143,7 +143,7 @@ BandTuneAdmissibility evaluateBandTune(bool usesFlexCommandPlane,
     refused.reason = stackKeyResult.unsupportedReason;
     if (targetMhz > 54.0 && xvtrs.isEmpty()) {
         refused.reason =
-            QString("Band %1 requires a configured XVTR before Aether can tune it.")
+            QString("Band %1 requires a configured XVTR before ArtemisSDR-NXT can tune it.")
                 .arg(bandName);
     }
     return refused;

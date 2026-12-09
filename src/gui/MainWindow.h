@@ -743,6 +743,12 @@ private:
     // Stubbed in step 1 of #2301; step 4 lazy-creates the strip window
     // and persists visibility via AppSettings("AetherialStripVisible").
     void toggleAetherialStrip();
+    // Tools menu (ported from upstream AetherSDR #5595). The +PAN and CWX
+    // status-bar clicks and their Tools entries share one handler each, so the
+    // two routes cannot drift apart.
+    void showAddPanadapterDialog();
+    void toggleCwKeyerPanel();
+    void updateToolsMenuState();
     // Cutoff-line drag handler shared between the floating ClientEqEditor
     // and the embedded EQ panel inside AetherialAudioStrip.  Writes TX
     // filter cutoffs to TransmitModel, or RX filter offsets to the
@@ -1439,11 +1445,25 @@ private:
     // applyCapabilitiesToUi() can hide it on a radio with no DAX streams.
     // Null on platforms without a DAX bridge, where the entry is never created.
     QAction*         m_autoDaxAction{nullptr};
-    // File ▸ Waveforms... and Settings ▸ multiFLEX... — held so
+    // Tools ▸ Waveforms... and Settings ▸ multiFLEX... — held so
     // applyCapabilitiesToUi() can hide them on a radio with no installable
     // waveforms / no multi-client sessions.
     QAction*         m_waveformsAction{nullptr};
     QAction*         m_multiFlexAction{nullptr};
+
+    // Tools-menu entries whose visibility, enabled state or check mark
+    // follows the radio and the panels — all refreshed by
+    // updateToolsMenuState(). Null until buildMenuBar() runs.
+    QAction*         m_addPanAction{nullptr};
+    QAction*         m_aetherialAction{nullptr};
+    QAction*         m_cwKeyerAction{nullptr};
+#ifdef AETHER_ASR_ENABLED
+    QAction*         m_copyAssistAction{nullptr};
+#endif
+    QAction*         m_swrScanAction{nullptr};
+    QAction*         m_preTuneAction{nullptr};
+    QAction*         m_clearAtuAction{nullptr};
+    QAction*         m_gpsDashboardAction{nullptr};
 
     // Audio stream re-creation flag (after profile load)
     bool             m_needAudioStream{false};

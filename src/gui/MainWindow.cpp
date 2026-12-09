@@ -7588,6 +7588,104 @@ void MainWindow::applyCapabilitiesToUi(bool connected, const RadioCapabilities& 
     // bar at narrow widths) or below it (a window that cannot be narrowed).
     updateStatusBarMinimumWidth();
 
+    // The Tools menu mirrors several of the controls gated above.
+    updateToolsMenuState();
+}
+
+// Tools menu state (ported from upstream #5595, adapted to this fork's
+// capability set). Entries for features a CONNECTED radio says it lacks are
+// HIDDEN, matching the CWX/DVK/FDX rule in applyCapabilitiesToUi(); entries
+// that exist but cannot run right now are disabled with the reason as tooltip.
+void MainWindow::updateToolsMenuState()
+{
+    const bool connected = m_radioModel.isConnected();
+    const RadioCapabilities caps = m_radioModel.backendCapabilities();
+    const auto& tx = m_radioModel.transmitModel();
+    const auto& tuner = m_radioModel.tunerModel();
+    const bool idle = !tx.isTuning() && !tx.isMox() && !tx.isTransmitting();
+    const bool txReady = connected && caps.canTransmit
+        && m_radioModel.txOwnedByUs() && idle;
+    const bool hasTxApplet = m_appletPanel && m_appletPanel->txApplet();
+
+    // Same two inputs TxApplet::updateAtuAvailability() uses for the ATU and
+    // MEM buttons: the radio has a tuner, and an external TGXL in OPERATE has
+    // not taken the internal ATU out of line (#443).
+    const bool radioHasTuner = !connected || (caps.hasTuner && tx.hasTuner());
+    const bool tgxlOperate = tuner.isPresent() && tuner.isOperate()
+        && !tuner.isBypass();
+
+    if (m_addPanAction) {
+        m_addPanAction->setEnabled(connected && m_panStack
+            && m_panStack->count() < m_radioModel.maxPanadapters());
+    }
+    if (m_aetherialAction) {
+        m_aetherialAction->setChecked(m_aetherialStrip
+            && m_aetherialStrip->isVisible());
+    }
+    if (m_cwKeyerAction) {
+        m_cwKeyerAction->setVisible(!connected || caps.hasRadioSideCwKeyer);
+        if (m_cwxIndicator)
+            m_cwKeyerAction->setText(m_cwxIndicator->text() == QLatin1String("CWK")
+                ? tr("CW Keyer (CWK)") : tr("CW Keyer"));
+        m_cwKeyerAction->setEnabled(m_cwxIndicator && m_cwxIndicator->isEnabled());
+        m_cwKeyerAction->setChecked(m_cwxPanel && m_cwxPanel->isVisible());
+    }
+#ifdef AETHER_ASR_ENABLED
+    if (m_copyAssistAction) {
+        const bool copyVisible = m_copyAssistApplet
+            && m_copyAssistApplet->isCopyAssistVisible();
+        m_copyAssistAction->setEnabled(
+            m_asrIndicator && (m_asrIndicator->isEnabled() || copyVisible));
+        m_copyAssistAction->setChecked(copyVisible);
+    }
+#endif
+
+    if (m_swrScanAction) {
+        m_swrScanAction->setVisible(!connected || caps.canTransmit);
+        m_swrScanAction->setEnabled(txReady);
+        m_swrScanAction->setToolTip(txReady ? QString()
+            : tr("Requires an idle, TX-capable radio with this client holding "
+                 "the interlock"));
+    }
+
+    // Pre-tune and Clear ATU ride the radio's internal ATU memories, which only
+    // a radio with a tuner has. ANAN and SunSDR declare none, so the two are
+    // hidden there exactly as the ATU button's own right-click menu is
+    // unreachable behind a disabled ATU button.
+    if (m_preTuneAction) {
+        m_preTuneAction->setVisible(radioHasTuner);
+        m_preTuneAction->setEnabled(txReady && !tgxlOperate && hasTxApplet
+            && tx.memoriesEnabled());
+        m_preTuneAction->setToolTip(
+            tgxlOperate
+                ? tr("Disabled — TGXL is in OPERATE mode")
+            : !hasTxApplet
+                ? tr("The transmit applet is unavailable")
+            : !tx.memoriesEnabled()
+                ? tr("Enable MEM before running the pre-tune sweep")
+            : !txReady
+                ? tr("Requires an idle, TX-capable radio with this client "
+                     "holding the interlock")
+            : QString());
+    }
+    if (m_clearAtuAction) {
+        m_clearAtuAction->setVisible(radioHasTuner);
+        m_clearAtuAction->setEnabled(connected && !tgxlOperate && hasTxApplet);
+        m_clearAtuAction->setToolTip(
+            tgxlOperate
+                ? tr("Disabled — TGXL is in OPERATE mode")
+            : !hasTxApplet
+                ? tr("The transmit applet is unavailable")
+            : !connected
+                ? tr("Connect to a radio first")
+            : QString());
+    }
+
+    // Same gate as the status-bar GPS stack above.
+    if (m_gpsDashboardAction) {
+        m_gpsDashboardAction->setVisible(!connected
+            || (caps.hasGpsLocation && m_radioModel.hasGpsHardware()));
+    }
 }
 
 // Takes the WIDGET, not just its menu, because the waterfall auto-black gate has

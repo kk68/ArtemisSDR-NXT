@@ -50,6 +50,11 @@ public:
     // PureSignal in the host (RadioCapabilities::hasHostPureSignal).
     void setPureSignalControlAvailable(bool available);
 
+    // Also reached from Tools ▸ Pre-tune ATU Bands / Clear ATU Memories, so
+    // both routes share one implementation (upstream #5595).
+    void openPreTuneDialog();
+    void confirmAndClearAtuMemories();
+
 public slots:
     void updateMeters(float fwdPower, float swr, bool swrValid);
     // Capture raw pre-smoothed FWDPWR for PEP peak-hold tick. (#2561)
@@ -74,8 +79,6 @@ private:
     // Right-click menu on the ATU button — exposes Pre-tune Bands and
     // Clear ATU Memories. Pre-tune is grayed when MEM is off. (#2624)
     void showAtuContextMenu(const QPoint& pos);
-    void openPreTuneDialog();
-    void confirmAndClearAtuMemories();
     // Right-click menu on the TUNE button — picks the carrier shape for
     // the *next* tune cycle: "Mono Tone" (single_tone) or "Two Tone".
     // Nothing is persisted — selecting Two Tone is a transient one-shot

@@ -135,7 +135,7 @@ TxPowerCalibrationStore::importDocument(const QJsonObject& document, QString* er
     if (document.value(QStringLiteral("format")).toString()
             != QStringLiteral("AetherSDR.txPowerCalibration")) {
         if (error) {
-            *error = QStringLiteral("This is not an AetherSDR power-calibration profile");
+            *error = QStringLiteral("This is not an ArtemisSDR-NXT power-calibration profile");
         }
         return std::nullopt;
     }

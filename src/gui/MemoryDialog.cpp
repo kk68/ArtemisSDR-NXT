@@ -256,7 +256,7 @@ bool buildMemoryFieldUpdate(int col, const QTableWidgetItem* item,
 
 QString defaultExportFilePath()
 {
-    const QString baseName = QString("AetherSDR_Memories_%1_v%2.csv")
+    const QString baseName = QString("ArtemisSDR-NXT_Memories_%1_v%2.csv")
         .arg(QDateTime::currentDateTime().toString("MM-dd-yy_hh_mm"))
         .arg(QCoreApplication::applicationVersion());
     return QDir::home().filePath(QString("Documents/%1").arg(baseName));

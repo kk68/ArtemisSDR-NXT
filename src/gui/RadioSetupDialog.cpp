@@ -4397,7 +4397,7 @@ QWidget* RadioSetupDialog::buildAudioTab()
     addAsioRow("Output device:", portAudioOutputDevice);
     addAsioRow("Sample rate:", asioRate);
     addAsioRow("Driver callback request:", asioBuffer);
-    addAsioRow("Aether ring capacity:", asioRing);
+    addAsioRow("Artemis ring capacity:", asioRing);
     addAsioRow("Target buffered audio:", asioTarget);
     addAsioRow("Input left:", asioInputLeft);
     addAsioRow("Input right:", asioInputRight);
@@ -6547,7 +6547,7 @@ QWidget* RadioSetupDialog::buildAntennaNamesTab()
                 [this, kiwiTransferDirectory, rememberKiwiTransferDirectory] {
             const QPointer<RadioSetupDialog> self(this);
             const QPointer<KiwiSdrManager> manager(m_kiwiSdrManager);
-            const QString fileName = QStringLiteral("AetherSDR_KiwiSDR_Receivers_%1.csv")
+            const QString fileName = QStringLiteral("ArtemisSDR-NXT_KiwiSDR_Receivers_%1.csv")
                                          .arg(QDateTime::currentDateTime().toString(
                                              QStringLiteral("yyyyMMdd_HHmmss")));
             ScopedChildWidget<QFileDialog> dialogOwner(
@@ -10358,7 +10358,7 @@ QWidget* RadioSetupDialog::buildQrzTab()
     auto* desc = new QLabel(
         "ArtemisSDR-NXT uses your QRZ.com account to look up station details — "
         "name, location, grid, and photo — for callsigns heard in the CW "
-        "decoder and entered in View → Callsign Lookup. An XML Logbook Data "
+        "decoder and entered in Tools → Callsign Lookup. An XML Logbook Data "
         "subscription returns full details; a free account returns limited "
         "fields. Your password is stored in the operating system keychain, "
         "never in the settings file.");

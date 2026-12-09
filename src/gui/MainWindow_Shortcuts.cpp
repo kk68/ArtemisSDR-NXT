@@ -565,28 +565,7 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* event)
     }
 #endif
     if (obj == m_cwxIndicator && event->type() == QEvent::MouseButtonPress) {
-        if (!m_cwxIndicator->isEnabled()) return true;
-        bool show = !m_cwxPanel->isVisible();
-        // Close DVK (mutual exclusion)
-        if (show && m_dvkPanel->isVisible()) {
-            m_dvkPanel->hide();
-            updateKeyerAvailability();
-        }
-        m_cwxPanel->setVisible(show);
-        m_cwxIndicator->setStyleSheet(show
-            ? "QLabel { color: #00b4d8; font-weight: bold; font-size: 24px; }"
-            : "QLabel { color: #404858; font-weight: bold; font-size: 24px; }");
-        if (show) {
-            auto sizes = m_splitter->sizes();
-            if (sizes.size() >= 4) {
-                int cwxW = 250;
-                int total = sizes[0] + sizes[1] + sizes[2];
-                sizes[0] = cwxW;
-                sizes[1] = 0;
-                sizes[2] = total - cwxW;
-                m_splitter->setSizes(sizes);
-            }
-        }
+        toggleCwKeyerPanel();
         return true;
     }
     if (obj == m_dvkIndicator && event->type() == QEvent::MouseButtonPress) {
@@ -665,37 +644,69 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* event)
         return true;
     }
     if (obj == m_addPanLabel && event->type() == QEvent::MouseButtonPress) {
-        if (!m_radioModel.isConnected()) return true;
-        int maxPans = m_radioModel.maxPanadapters();
-        // Determine current layout from actual pan count, not saved setting
-        const bool canvasEnabled = m_workspaceController
-            && m_workspaceController->isEnabled();
-        int activePanCount = canvasEnabled
-            ? m_workspaceController->activeMainPanIdsForLayout().size()
-            : (m_panStack ? m_panStack->count() : 1);
-        QString currentLayout = "1";
-        if (activePanCount >= 2)
-            currentLayout = AppSettings::instance()
-                .value("PanadapterLayout", "1").toString();
-        PanLayoutDialog dlg(maxPans, currentLayout, this);
-        if (dlg.exec() == QDialog::Accepted && !dlg.selectedLayout().isEmpty()) {
-            const QString layoutId = dlg.selectedLayout();
-            const int requestedPanCount = panCountForLayoutId(layoutId);
-            const int additionalPans = qMax(0, requestedPanCount - activePanCount);
-            const int globalPanCount = m_panStack ? m_panStack->count() : 0;
-            if (globalPanCount + additionalPans > m_radioModel.maxPanadapters()) {
-                showPanadapterSliceCapacityMessage();
-                return true;
-            }
-            m_suppressStartupPanLayoutRearrange = true;
-            auto& s = AppSettings::instance();
-            s.setValue("PanadapterLayout", layoutId);
-            s.save();
-            applyPanLayout(layoutId);
-        }
+        showAddPanadapterDialog();
         return true;
     }
     return QMainWindow::eventFilter(obj, event);
+}
+
+void MainWindow::toggleCwKeyerPanel()
+{
+    if (!m_cwxIndicator || !m_cwxPanel || !m_cwxIndicator->isEnabled())
+        return;
+    bool show = !m_cwxPanel->isVisible();
+    // Close DVK (mutual exclusion)
+    if (show && m_dvkPanel && m_dvkPanel->isVisible()) {
+        m_dvkPanel->hide();
+        updateKeyerAvailability();
+    }
+    m_cwxPanel->setVisible(show);
+    m_cwxIndicator->setStyleSheet(show
+        ? "QLabel { color: #00b4d8; font-weight: bold; font-size: 24px; }"
+        : "QLabel { color: #404858; font-weight: bold; font-size: 24px; }");
+    if (show) {
+        auto sizes = m_splitter->sizes();
+        if (sizes.size() >= 4) {
+            int cwxW = 250;
+            int total = sizes[0] + sizes[1] + sizes[2];
+            sizes[0] = cwxW;
+            sizes[1] = 0;
+            sizes[2] = total - cwxW;
+            m_splitter->setSizes(sizes);
+        }
+    }
+}
+
+void MainWindow::showAddPanadapterDialog()
+{
+    if (!m_radioModel.isConnected()) return;
+    int maxPans = m_radioModel.maxPanadapters();
+    // Determine current layout from actual pan count, not saved setting
+    const bool canvasEnabled = m_workspaceController
+        && m_workspaceController->isEnabled();
+    int activePanCount = canvasEnabled
+        ? m_workspaceController->activeMainPanIdsForLayout().size()
+        : (m_panStack ? m_panStack->count() : 1);
+    QString currentLayout = "1";
+    if (activePanCount >= 2)
+        currentLayout = AppSettings::instance()
+            .value("PanadapterLayout", "1").toString();
+    PanLayoutDialog dlg(maxPans, currentLayout, this);
+    if (dlg.exec() == QDialog::Accepted && !dlg.selectedLayout().isEmpty()) {
+        const QString layoutId = dlg.selectedLayout();
+        const int requestedPanCount = panCountForLayoutId(layoutId);
+        const int additionalPans = qMax(0, requestedPanCount - activePanCount);
+        const int globalPanCount = m_panStack ? m_panStack->count() : 0;
+        if (globalPanCount + additionalPans > m_radioModel.maxPanadapters()) {
+            showPanadapterSliceCapacityMessage();
+            return;
+        }
+        m_suppressStartupPanLayoutRearrange = true;
+        auto& s = AppSettings::instance();
+        s.setValue("PanadapterLayout", layoutId);
+        s.save();
+        applyPanLayout(layoutId);
+    }
 }
 
 

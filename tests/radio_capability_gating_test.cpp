@@ -676,7 +676,7 @@ int main(int argc, char** argv)
         check(!uiWouldShow(model.isConnected(), caps.hasDaxStreams),
               "connected + hasDaxStreams=false hides DAX, DAX-IQ and autostart");
         check(!uiWouldShow(model.isConnected(), caps.hasWaveforms),
-              "connected + hasWaveforms=false hides File > Waveforms");
+              "connected + hasWaveforms=false hides Tools > Waveforms");
         check(!uiWouldShow(model.isConnected(), caps.hasMultiClientSessions),
               "connected + hasMultiClientSessions=false hides Settings > multiFLEX");
         check(!uiWouldShow(model.isConnected(), caps.hasGpsLocation),
@@ -743,7 +743,7 @@ int main(int argc, char** argv)
         check(uiWouldShow(model.isConnected(), caps.hasDaxStreams),
               "disconnected: DAX is restored even though the last radio said no");
         check(uiWouldShow(model.isConnected(), caps.hasWaveforms),
-              "disconnected: File > Waveforms is restored");
+              "disconnected: Tools > Waveforms is restored");
         check(uiWouldShow(model.isConnected(), caps.hasMultiClientSessions),
               "disconnected: Settings > multiFLEX is restored");
         // The GPS button is the ONLY entry point to the location dialog, so a

@@ -35,6 +35,7 @@
 #include "RC28MappingDialog.h"
 #include "ShortcutDialog.h"
 #include "RadioHealthDialog.h"
+#include "TxApplet.h"
 #include "SliceTroubleshootingDialog.h"
 #include "SpectrumWidget.h"
 #include "SupportDialog.h"
@@ -91,7 +92,8 @@ void MainWindow::buildMenuBar()
 {
     auto* fileMenu = menuBar()->addMenu("&File");
 
-    auto* waveformsAct = fileMenu->addAction("Waveforms...");
+    // Placed in the Tools menu below (upstream #5595 information architecture).
+    auto* waveformsAct = new QAction("Waveforms...", this);
     m_waveformsAction = waveformsAct;   // hidden by applyCapabilitiesToUi()
                                        // on a radio with no installable waveforms
     waveformsAct->setMenuRole(QAction::NoRole);
@@ -99,7 +101,6 @@ void MainWindow::buildMenuBar()
         showOrRaisePersistent(m_waveformsDialog, &m_radioModel);
     });
 
-    fileMenu->addSeparator();
     auto* quitAct = fileMenu->addAction("&Quit");
     quitAct->setShortcut(QKeySequence::Quit);
     quitAct->setMenuRole(QAction::QuitRole);
@@ -146,7 +147,9 @@ void MainWindow::buildMenuBar()
     });
 #endif
 
-    auto* networkAction = settingsMenu->addAction("Network...");
+    // Tools menu entry (placed below).
+    auto* networkAction = new QAction("Network...", this);
+    networkAction->setMenuRole(QAction::NoRole);
     connect(networkAction, &QAction::triggered, this, [this] {
         showNetworkDiagnosticsDialog();
     });
@@ -313,11 +316,14 @@ void MainWindow::buildMenuBar()
     connect(mqttAction, &QAction::triggered,
             this, &MainWindow::showMqttSettingsDialog);
 #endif
-    auto* memoryAction = settingsMenu->addAction("Memory...");
+    // Memory and Net Scheduler are operating tools, placed in Tools below.
+    auto* memoryAction = new QAction("Memory...", this);
+    memoryAction->setMenuRole(QAction::NoRole);
     connect(memoryAction, &QAction::triggered, this, [this] {
         showMemoryDialog();
     });
-    auto* netSchedulerAction = settingsMenu->addAction("Net Scheduler...");
+    auto* netSchedulerAction = new QAction("Net Scheduler...", this);
+    netSchedulerAction->setMenuRole(QAction::NoRole);
     connect(netSchedulerAction, &QAction::triggered, this, [this] {
         showNetSchedulerDialog();
     });
@@ -832,6 +838,10 @@ void MainWindow::buildMenuBar()
         }
     });
 
+    // Created here so it sits between Profiles and View; populated after View
+    // is built, because several of its entries are actions created below.
+    auto* toolsMenu = menuBar()->addMenu("&Tools");
+
     auto* viewMenu = menuBar()->addMenu("&View");
     auto* markerMenu = viewMenu->addMenu(tr("VFO Marker Size"));
     auto* markerGroup = new QActionGroup(markerMenu);
@@ -1102,12 +1112,13 @@ void MainWindow::buildMenuBar()
         m_appletPanel->resetOrder();
     });
 
-    auto* pskMapAction = viewMenu->addAction("PSK Reporter...");
+    // PSK Reporter, Callsign Lookup and FreeDV Reporter are placed in Tools.
+    auto* pskMapAction = new QAction("PSK Reporter...", this);
     pskMapAction->setMenuRole(QAction::NoRole);
     connect(pskMapAction, &QAction::triggered,
             this, &MainWindow::showPskReporterMapDialog);
 
-    auto* callsignLookupAct = viewMenu->addAction("Callsign Lookup...");
+    auto* callsignLookupAct = new QAction("Callsign Lookup...", this);
     callsignLookupAct->setMenuRole(QAction::NoRole);
     callsignLookupAct->setShortcut(QKeySequence("Ctrl+Shift+L"));
     callsignLookupAct->setToolTip("Look up a callsign on QRZ.com");
@@ -1115,10 +1126,9 @@ void MainWindow::buildMenuBar()
             this, [this] { showCallsignLookupDialog(); });
 
 #ifdef HAVE_WEBSOCKETS
-    {
-        auto* fdvReporterAct = viewMenu->addAction(tr("FreeDV Reporter..."));
-        connect(fdvReporterAct, &QAction::triggered, this, &MainWindow::showFreeDvReporter);
-    }
+    auto* fdvReporterAct = new QAction(tr("FreeDV Reporter..."), this);
+    fdvReporterAct->setMenuRole(QAction::NoRole);
+    connect(fdvReporterAct, &QAction::triggered, this, &MainWindow::showFreeDvReporter);
 #endif
 
     viewMenu->addSeparator();
@@ -1164,7 +1174,7 @@ void MainWindow::buildMenuBar()
         }
     });
 
-    auto* packetDecoderAction = viewMenu->addAction("ArtemisModem...");
+    auto* packetDecoderAction = new QAction("ArtemisModem...", this);  // in Tools
     packetDecoderAction->setMenuRole(QAction::NoRole);
     connect(packetDecoderAction, &QAction::triggered,
             this, &MainWindow::showAx25HfPacketDecodeDialog);
@@ -1241,6 +1251,127 @@ void MainWindow::buildMenuBar()
         connect(m_titleBar, &TitleBar::blinkEnabledChanged,
                 heartbeatBlinkAct, &QAction::setChecked);
     }
+
+    // ── Tools menu ─────────────────────────────────────────────────────────
+    // Ported from upstream AetherSDR v26.9.3 (#5595, "Tools-first menu
+    // information architecture"), which the 26.9.3 trial backport left out.
+    // Operational windows and verbs live here; the existing QActions are
+    // reused so their shortcuts and signal paths are unchanged. Upstream's
+    // Runtime Monitor entry is omitted: that dialog was never backported.
+    //
+    // Entries that depend on the radio follow the same capability rules as
+    // the controls they mirror — see updateToolsMenuState().
+    auto* addPanAction = toolsMenu->addAction("Add Panadapter...");
+    m_addPanAction = addPanAction;
+    addPanAction->setMenuRole(QAction::NoRole);
+    addPanAction->setEnabled(false);
+    connect(addPanAction, &QAction::triggered,
+            this, &MainWindow::showAddPanadapterDialog);
+
+    // The checkable panel toggles re-read their own state after the handler
+    // runs: triggered() fires after Qt has flipped the check mark, and each
+    // handler can legitimately decline, which would otherwise leave the menu
+    // claiming a panel is open when it is not.
+    auto* aetherialAction = toolsMenu->addAction("Artemis Audio");
+    m_aetherialAction = aetherialAction;
+    aetherialAction->setMenuRole(QAction::NoRole);
+    aetherialAction->setCheckable(true);
+    connect(aetherialAction, &QAction::triggered, this, [this] {
+        toggleAetherialStrip();
+        updateToolsMenuState();
+    });
+
+    auto* cwKeyerAction = toolsMenu->addAction("CW Keyer");
+    m_cwKeyerAction = cwKeyerAction;
+    cwKeyerAction->setMenuRole(QAction::NoRole);
+    cwKeyerAction->setCheckable(true);
+    cwKeyerAction->setEnabled(false);
+    connect(cwKeyerAction, &QAction::triggered, this, [this] {
+        toggleCwKeyerPanel();
+        updateToolsMenuState();
+    });
+
+#ifdef AETHER_ASR_ENABLED
+    auto* copyAssistAction = toolsMenu->addAction("Copy Assist");
+    m_copyAssistAction = copyAssistAction;
+    copyAssistAction->setMenuRole(QAction::NoRole);
+    copyAssistAction->setCheckable(true);
+    copyAssistAction->setEnabled(false);
+    connect(copyAssistAction, &QAction::triggered, this, [this] {
+        if (m_asrIndicator && m_asrIndicator->isEnabled())
+            showCopyAssist();
+        updateToolsMenuState();
+    });
+#endif
+
+    toolsMenu->addAction(packetDecoderAction);
+    auto* kiwiAction = toolsMenu->addAction("Configure KiwiSDR...");
+    kiwiAction->setMenuRole(QAction::NoRole);
+    connect(kiwiAction, &QAction::triggered, this, [this] {
+        openRadioSetupPage(QStringLiteral("Antennas"));
+    });
+
+    toolsMenu->addSeparator();
+    auto* swrScanAction = toolsMenu->addAction("Start SWR Scan...");
+    m_swrScanAction = swrScanAction;
+    swrScanAction->setMenuRole(QAction::NoRole);
+    swrScanAction->setEnabled(false);
+    connect(swrScanAction, &QAction::triggered, this, [this] {
+        startSwrSweep();
+    });
+    auto* preTuneAction = toolsMenu->addAction("Pre-tune ATU Bands...");
+    m_preTuneAction = preTuneAction;
+    preTuneAction->setMenuRole(QAction::NoRole);
+    preTuneAction->setEnabled(false);
+    connect(preTuneAction, &QAction::triggered, this, [this] {
+        if (m_appletPanel && m_appletPanel->txApplet())
+            m_appletPanel->txApplet()->openPreTuneDialog();
+    });
+    auto* clearAtuAction = toolsMenu->addAction("Clear ATU Memories...");
+    m_clearAtuAction = clearAtuAction;
+    clearAtuAction->setMenuRole(QAction::NoRole);
+    clearAtuAction->setEnabled(false);
+    connect(clearAtuAction, &QAction::triggered, this, [this] {
+        if (m_appletPanel && m_appletPanel->txApplet())
+            m_appletPanel->txApplet()->confirmAndClearAtuMemories();
+    });
+
+    toolsMenu->addSeparator();
+    toolsMenu->addAction(callsignLookupAct);
+    toolsMenu->addAction(pskMapAction);
+#ifdef HAVE_WEBSOCKETS
+    toolsMenu->addAction(fdvReporterAct);
+#endif
+
+    toolsMenu->addSeparator();
+    toolsMenu->addAction(netSchedulerAction);
+    toolsMenu->addAction(memoryAction);
+    toolsMenu->addAction(waveformsAct);
+
+    toolsMenu->addSeparator();
+    // Moved here from Help: it reads the radio's own health registers.
+    auto* radioHealthAction = toolsMenu->addAction("Radio Health...", this, [this] {
+        auto* dlg = new RadioHealthDialog(&m_radioModel, this);
+        dlg->setAttribute(Qt::WA_DeleteOnClose);
+        trackPersistentDialog(dlg);
+        dlg->show();
+        dlg->raise();
+        dlg->activateWindow();
+    });
+    radioHealthAction->setMenuRole(QAction::NoRole);
+    auto* gpsDashboardAction = toolsMenu->addAction("GPS Dashboard...", this, [this] {
+        showGpsLocationDialog();
+    });
+    gpsDashboardAction->setMenuRole(QAction::NoRole);
+    m_gpsDashboardAction = gpsDashboardAction;
+    toolsMenu->addAction(networkAction);
+
+    // aboutToShow for the human; applyCapabilitiesToUi() for everything that
+    // never pops the menu — notably the automation bridge, which resolves
+    // menu-bar actions in a closed menu bar and honours only isEnabled().
+    connect(toolsMenu, &QMenu::aboutToShow, this,
+            [this] { updateToolsMenuState(); });
+    updateToolsMenuState();
 
     auto* helpMenu = menuBar()->addMenu("&Help");
 
@@ -1334,17 +1465,7 @@ void MainWindow::buildMenuBar()
         dlg->show();
         dlg->raise();
     });
-    // Before Slice Troubleshooting: this one is about the RADIO's own health
-    // registers, which is the first thing to check when the slice-level
-    // symptoms in that dialog turn out to have a hardware cause.
-    helpMenu->addAction("Radio Health...", this, [this]() {
-        auto* dlg = new RadioHealthDialog(&m_radioModel, this);
-        dlg->setAttribute(Qt::WA_DeleteOnClose);
-        trackPersistentDialog(dlg);
-        dlg->show();
-        dlg->raise();
-        dlg->activateWindow();
-    });
+    // Radio Health moved to Tools (upstream #5595).
     helpMenu->addAction("Slice Troubleshooting...", this, [this]() {
         auto* dlg = new SliceTroubleshootingDialog(
             &m_radioModel, m_audio, this,

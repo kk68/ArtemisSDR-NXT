@@ -96,7 +96,7 @@ bool readAndValidatePackage(const QString& path, QMap<QString, QByteArray>& entr
     entries = readZipEntries(file.readAll(), error, limits);
     if (!entries.contains(kManifestEntry) || !entries.contains(kDatabaseEntry)) {
         if (error != nullptr) {
-            *error = QStringLiteral("This is not a complete AetherSDR settings backup.");
+            *error = QStringLiteral("This is not a complete ArtemisSDR-NXT settings backup.");
         }
         return false;
     }

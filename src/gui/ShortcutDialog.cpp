@@ -296,7 +296,7 @@ void ShortcutDialog::exportShortcuts()
 {
     // yyyyMMdd_HHmmss so two exports the same day don't suggest the identical
     // filename (one Enter would silently overwrite the earlier backup).
-    const QString fileName = QStringLiteral("AetherSDR_Shortcuts_%1_v%2.csv")
+    const QString fileName = QStringLiteral("ArtemisSDR-NXT_Shortcuts_%1_v%2.csv")
                                  .arg(QDateTime::currentDateTime().toString(
                                           QStringLiteral("yyyyMMdd_HHmmss")),
                                       QCoreApplication::applicationVersion());

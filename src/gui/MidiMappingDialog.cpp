@@ -546,7 +546,7 @@ void MidiMappingDialog::exportProfileToFile()
 
     // yyyyMMdd_HHmmss so two exports the same day don't suggest the identical
     // filename (matches the shortcut exporter).
-    const QString fileName = QStringLiteral("AetherSDR_MidiProfile_%1_v%2.xml")
+    const QString fileName = QStringLiteral("ArtemisSDR-NXT_MidiProfile_%1_v%2.xml")
                                  .arg(QDateTime::currentDateTime().toString(
                                           QStringLiteral("yyyyMMdd_HHmmss")),
                                       QCoreApplication::applicationVersion());
