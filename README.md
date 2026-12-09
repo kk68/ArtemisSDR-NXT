@@ -2,7 +2,7 @@
 
 *Open source. Native protocols. One app for SunSDR2, ANAN and more.*
 
-**Current version: v1.0.3**
+**Current version: v1.0.4**
 
 ⬇️ [**Download Latest Release**](https://github.com/kk68/ArtemisSDR-NXT/releases/latest)  ·  📘 [**Quick Start Guide**](START_HERE.md)  ·  📝 [What's new](CHANGELOG.md)  ·  💬 [Discussions](https://github.com/kk68/ArtemisSDR-NXT/discussions)  ·  🐛 [Issues](https://github.com/kk68/ArtemisSDR-NXT/issues)
 
@@ -20,6 +20,17 @@ ArtemisSDR-NXT is maintained by Kosta Kanchev (K0KOZ). It is based on
 client by Jeremy (KK7GWY) and the AetherSDR contributors, and is released under
 the GPL v3. It is the C++ successor to K0KOZ's Thetis-based
 [ArtemisSDR](https://github.com/kk68/ArtemisSDR).
+
+### What's new in v1.0.4
+
+- **Tools menu**: the operating tools now have their own menu between
+  Profiles and View: Add Panadapter, Artemis Audio, CW Keyer, Copy Assist,
+  ArtemisModem, **Configure KiwiSDR…**, SWR Scan, Callsign Lookup, PSK
+  Reporter, FreeDV Reporter, Net Scheduler, Memory, Radio Health and
+  Network. Entries a radio cannot use (ATU on SunSDR/ANAN, Waveforms off a
+  Flex) stay hidden.
+- **Artemis throughout**: the last "Aether" wording on screen and in default
+  export file names now reads Artemis / ArtemisSDR-NXT.
 
 ### What's new in v1.0.3
 

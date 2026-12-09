@@ -5,6 +5,31 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [1.0.4] — 2026-12-09
+
+### Added
+- **Tools menu**, ported from upstream AetherSDR v26.9.3 (#5595), which the
+  26.9.3 backport had left out. It sits between Profiles and View and holds
+  Add Panadapter, Artemis Audio, CW Keyer, Copy Assist, ArtemisModem,
+  Configure KiwiSDR (opens Radio Setup → Antennas), Start SWR Scan, Pre-tune
+  ATU Bands, Clear ATU Memories, Callsign Lookup, PSK Reporter, FreeDV
+  Reporter, Net Scheduler, Memory, Waveforms, Radio Health, GPS Dashboard and
+  Network. Entries move there rather than appearing twice: Waveforms from
+  File; Network, Memory and Net Scheduler from Settings; Callsign Lookup, PSK
+  Reporter, FreeDV Reporter and ArtemisModem from View; Radio Health from
+  Help. The ATU entries are hidden on radios without a tuner (SunSDR2 DX,
+  ANAN); Waveforms, GPS Dashboard and CW Keyer follow their existing
+  capability gates. Upstream's Runtime Monitor is not included.
+
+### Changed
+- **Remaining "Aether" text on screen now reads Artemis / ArtemisSDR-NXT**:
+  the Tools entry for the channel strip (Artemis Audio), power-calibration
+  prompts, the transverter warning, the ASIO ring-capacity row, settings and
+  calibration import errors, and the default names of exported memories,
+  MIDI profiles, KiwiSDR receiver lists and shortcuts. Upstream attribution
+  and internal identifiers (settings keys, credentials, file formats, the
+  program name given to a Flex radio) are unchanged, so settings carry over.
+
 ## [1.0.3] — 2026-12-07
 
 ### Added
