@@ -5,6 +5,31 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [1.0.5] — 2026-12-11
+
+### Fixed
+- **APRS / AX.25 transmit on the SunSDR2 DX.** The host TX chain holds
+  200-300 ms of audio and the modem stopped feeding at the last flag, so the
+  closing flags and checksum never went out and no packet was decoded. Every
+  AX.25 transmission now ends with 1 s of silence to flush the chain. Verified
+  on air on 144.390: beacons and messages reach APRS-IS.
+- **APRS replies from IGates** (third-party `}` traffic) are unwrapped, so
+  acks and replies from WXBOT, SMSGTE and other internet services are
+  recognised. Messages whose addressee is not padded to 9 characters are
+  accepted.
+- **Repeated APRS messages.** A reply from the station you messaged, or an
+  IGate echoing your own message back, now counts as delivery and stops the
+  retries. Retries back off (30 s, then 60 s; 3 sends at most), and turning
+  the modem off cancels them instead of a retry switching the modem back on.
+- **Start-up freeze on the SunSDR** when a VST plug-in loaded while the radio
+  connected: the GUI thread no longer waits for the TX or idle-traffic
+  threads to exit.
+
+### Added
+- **FM repeater operation on the SunSDR**: offset direction and offset
+  (standard split filled in per band), CTCSS tone, remembered per receive
+  frequency; the VFO shows the TX frequency while keyed in FM.
+
 ## [1.0.4] — 2026-12-09
 
 ### Added

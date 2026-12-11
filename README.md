@@ -2,7 +2,7 @@
 
 *Open source. Native protocols. One app for SunSDR2, ANAN and more.*
 
-**Current version: v1.0.4**
+**Current version: v1.0.5**
 
 ⬇️ [**Download Latest Release**](https://github.com/kk68/ArtemisSDR-NXT/releases/latest)  ·  📘 [**Quick Start Guide**](START_HERE.md)  ·  📝 [What's new](CHANGELOG.md)  ·  💬 [Discussions](https://github.com/kk68/ArtemisSDR-NXT/discussions)  ·  🐛 [Issues](https://github.com/kk68/ArtemisSDR-NXT/issues)
 
@@ -20,6 +20,20 @@ ArtemisSDR-NXT is maintained by Kosta Kanchev (K0KOZ). It is based on
 client by Jeremy (KK7GWY) and the AetherSDR contributors, and is released under
 the GPL v3. It is the C++ successor to K0KOZ's Thetis-based
 [ArtemisSDR](https://github.com/kk68/ArtemisSDR).
+
+### What's new in v1.0.5
+
+- **APRS transmit works on the SunSDR2 DX**: packets were cut short at the
+  end, so nothing was ever decoded. Beacons and messages now reach the APRS
+  network, and IGate replies (WXBOT, SMSGTE) are received.
+- **Fewer repeated APRS messages**: retries stop once the station replies or
+  an IGate echoes your message back, back off (30 s, then 60 s, 3 sends at
+  most), and stop when you turn the modem off.
+- **FM repeaters on the SunSDR**: offset direction, offset and CTCSS tone
+  work, are remembered per frequency, and the VFO shows the TX frequency
+  while keyed.
+- **No more freeze at start-up** when a VST plug-in loads while the radio
+  connects.
 
 ### What's new in v1.0.4
 
