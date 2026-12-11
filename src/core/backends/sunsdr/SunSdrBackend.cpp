@@ -744,6 +744,7 @@ void SunSdrBackend::applyRestoredState(const RestoredRadioState& state)
     m_panMaxDbm = -30.0;
     m_autoNotchBands = {};
     m_squelchBands = {};
+    m_repeaterMemory = {};
     m_audioGainBands = {};
     m_audioBandKey = {};
     m_nbOn = {false, false, false, false};
@@ -986,6 +987,16 @@ void SunSdrBackend::applyRestoredState(const RestoredRadioState& state)
     m_noiseStagesAfterAgc = rxDsp.value(QStringLiteral("noiseStagesAfterAgc")).toBool(false);
     applyNoiseStagePreferences();
     restoreNotches(rxDsp.value(QStringLiteral("notches")).toArray());
+    const QJsonObject repeaters = state.extension.value(QStringLiteral("fmRepeater")).toObject();
+    if (repeaters.size() <= 500) {
+        for (auto it = repeaters.begin(); it != repeaters.end(); ++it) {
+            bool keyOk = false;
+            it.key().toLongLong(&keyOk);
+            if (keyOk && it.value().isObject()) {
+                m_repeaterMemory.insert(it.key(), it.value());
+            }
+        }
+    }
     for (int sliceId = 0; sliceId < 4; ++sliceId) {
         applySliceAutoNotch(sliceId);
         applySliceNoiseReduction(sliceId);
@@ -1041,6 +1052,7 @@ RestoredRadioState SunSdrBackend::currentOperatingState() const
         {QStringLiteral("nnrModel"), m_nnrModel},
         {QStringLiteral("noiseStagesAfterAgc"), m_noiseStagesAfterAgc},
         {QStringLiteral("notches"), notchesJson()}});
+    state.extension.insert(QStringLiteral("fmRepeater"), m_repeaterMemory);
     state.extension.insert(QStringLiteral("rfGain"),
         QJsonObject{{QStringLiteral("frontEndState"), 3 - m_autoAtt.operatorLevel()},
                     {QStringLiteral("autoAttMode"), StepAttenuatorController::modeName(m_autoAtt.mode())},
@@ -1540,6 +1552,7 @@ void SunSdrBackend::setSliceFrequency(int sliceId, double hz)
         delta.anf = applySliceAutoNotch(1);
         applySliceSquelch(1, delta);
         applySliceAudioBand(1, delta);
+        fillRepeaterState(1, delta);
         emit sliceChanged(1, delta);
         emit operatingStateChanged();
     } else if (sliceId == 2 && m_connected && m_rx2Enabled && hz > 0.0) {
@@ -1562,6 +1575,7 @@ void SunSdrBackend::setSliceFrequency(int sliceId, double hz)
         delta.anf = applySliceAutoNotch(2);
         applySliceSquelch(2, delta);
         applySliceAudioBand(2, delta);
+        fillRepeaterState(2, delta);
         emit sliceChanged(2, delta);
         if (recenter) {
             emit panCenterBandwidthChanged(QString::fromLatin1(kRx2PanId),
@@ -1586,6 +1600,7 @@ void SunSdrBackend::setSliceFrequency(int sliceId, double hz)
         delta.anf = applySliceAutoNotch(3);
         applySliceSquelch(3, delta);
         applySliceAudioBand(3, delta);
+        fillRepeaterState(3, delta);
         emit sliceChanged(3, delta);
         emit operatingStateChanged();
     }
@@ -1779,6 +1794,7 @@ bool SunSdrBackend::createSlice(const QString& panId, double frequencyHz)
         slice.anf = applySliceAutoNotch(3);
         applySliceSquelch(3, slice);
         applySliceAudioBand(3, slice);
+        fillRepeaterState(3, slice);
         slice.nr = applySliceNoiseReduction(3);
         slice.nb = applySliceNoiseBlanker(3);
         slice.nbLevel = m_nbLevel[3];
@@ -1835,6 +1851,7 @@ bool SunSdrBackend::createSlice(const QString& panId, double frequencyHz)
     slice.anf = applySliceAutoNotch(1);
     applySliceSquelch(1, slice);
     applySliceAudioBand(1, slice);
+    fillRepeaterState(1, slice);
     slice.nr = applySliceNoiseReduction(1);
     slice.nb = applySliceNoiseBlanker(1);
     slice.nbLevel = m_nbLevel[1];
@@ -1995,6 +2012,7 @@ void SunSdrBackend::completeRx2Topology(bool enabled)
     slice.anf = applySliceAutoNotch(2);
     applySliceSquelch(2, slice);
     applySliceAudioBand(2, slice);
+    fillRepeaterState(2, slice);
     slice.nr = applySliceNoiseReduction(2);
     slice.nb = applySliceNoiseBlanker(2);
     slice.nbLevel = m_nbLevel[2];
@@ -2034,6 +2052,7 @@ void SunSdrBackend::completeRx2Topology(bool enabled)
         subSlice.anf = applySliceAutoNotch(3);
         applySliceSquelch(3, subSlice);
         applySliceAudioBand(3, subSlice);
+        fillRepeaterState(3, subSlice);
         subSlice.nr = applySliceNoiseReduction(3);
         subSlice.nb = applySliceNoiseBlanker(3);
         subSlice.nbLevel = m_nbLevel[3];
@@ -2209,6 +2228,14 @@ void SunSdrBackend::handleStreamTelemetry(const QByteArray& data)
         decodePowerTelemetry(bytes, vhf);
     if (!telemetry) {
         return;
+    }
+    if (m_txAcct.rfRecording.load(std::memory_order_relaxed)) {
+        const int slot = m_txAcct.rfCount.fetch_add(1, std::memory_order_relaxed);
+        if (slot < TxAudioAccounting::kRfSlots) {
+            m_txAcct.rfMs[slot].store(m_txAcct.nowMs(), std::memory_order_relaxed);
+            m_txAcct.rfAdc[slot].store(static_cast<int>(telemetry->forwardAdc),
+                                       std::memory_order_relaxed);
+        }
     }
     if (m_txMeterClock.isValid() && m_txMeterClock.elapsed() < 100) {
         return;
@@ -2572,6 +2599,161 @@ void SunSdrBackend::setTxSlice(int sliceId)
 
 double SunSdrBackend::txFrequencyHz() const noexcept
 {
+    return txReceiveFrequencyHz() + repeaterTxShiftHz(m_txSliceId);
+}
+
+double SunSdrBackend::sliceRxFrequencyHz(int sliceId) const noexcept
+{
+    if (sliceId == 3 && m_rx2SubSliceActive) return m_rx2SubFrequencyHz;
+    if (sliceId == 2 && m_rx2Enabled) return m_rx2FrequencyHz;
+    return sliceId == 1 && m_subSliceActive ? m_subFrequencyHz : m_frequencyHz;
+}
+
+QString SunSdrBackend::repeaterKey(int sliceId) const
+{
+    return QString::number(std::llround(sliceRxFrequencyHz(sliceId) / 1000.0));
+}
+
+SunSdrBackend::RepeaterState SunSdrBackend::repeaterFor(int sliceId) const
+{
+    RepeaterState r;
+    const QJsonObject o = m_repeaterMemory.value(repeaterKey(sliceId)).toObject();
+    if (o.isEmpty()) return r;
+    const QString dir = o.value(QStringLiteral("dir")).toString();
+    if (dir == QLatin1String("up") || dir == QLatin1String("down")) r.direction = dir;
+    r.offsetHz = qBound(0.0, o.value(QStringLiteral("offsetHz")).toDouble(0.0), 10'000'000.0);
+    r.toneOn = o.value(QStringLiteral("toneOn")).toBool(false);
+    const double tone = o.value(QStringLiteral("toneHz")).toDouble(100.0);
+    r.toneHz = tone >= 60.0 && tone <= 260.0 ? tone : 100.0;
+    return r;
+}
+
+void SunSdrBackend::storeRepeater(int sliceId, const RepeaterState& r)
+{
+    const QString key = repeaterKey(sliceId);
+    const bool isDefault = r.direction == QLatin1String("simplex") && r.offsetHz <= 0.0
+        && !r.toneOn;
+    if (isDefault) {
+        m_repeaterMemory.remove(key);
+    } else if (m_repeaterMemory.contains(key) || m_repeaterMemory.size() < 500) {
+        m_repeaterMemory.insert(key, QJsonObject{
+            {QStringLiteral("dir"), r.direction},
+            {QStringLiteral("offsetHz"), r.offsetHz},
+            {QStringLiteral("toneOn"), r.toneOn},
+            {QStringLiteral("toneHz"), r.toneHz}});
+    }
+    if (sliceId == m_txSliceId) applyTxCtcss();
+    emitRepeaterState(sliceId);
+    emit operatingStateChanged();
+}
+
+double SunSdrBackend::repeaterTxShiftHz(int sliceId) const noexcept
+{
+    if (sliceId < 0 || sliceId > 3) return 0.0;
+    const QString mode = txMode().trimmed().toUpper();
+    if (mode != QLatin1String("FM") && mode != QLatin1String("NFM")) return 0.0;
+    const RepeaterState r = repeaterFor(sliceId);
+    if (r.direction == QLatin1String("up")) return r.offsetHz;
+    if (r.direction == QLatin1String("down")) return -r.offsetHz;
+    return 0.0;
+}
+
+void SunSdrBackend::emitRepeaterState(int sliceId)
+{
+    SliceDelta d;
+    fillRepeaterState(sliceId, d);
+    emit sliceChanged(sliceId, d);
+}
+
+void SunSdrBackend::fillRepeaterState(int sliceId, SliceDelta& d) const
+{
+    const RepeaterState r = repeaterFor(sliceId);
+    d.repeaterOffsetDir = r.direction;
+    d.fmRepeaterOffsetFreq = r.offsetHz / 1.0e6;
+    d.txOffsetFreq = r.direction == QLatin1String("up") ? r.offsetHz / 1.0e6
+        : r.direction == QLatin1String("down") ? -r.offsetHz / 1.0e6 : 0.0;
+    d.fmToneMode = r.toneOn ? QStringLiteral("ctcss_tx") : QStringLiteral("off");
+    d.fmToneValue = r.toneHz;
+}
+
+void SunSdrBackend::applyTxCtcss()
+{
+    if (m_txSliceId < 0 || m_txSliceId > 3) return;
+    const RepeaterState r = repeaterFor(m_txSliceId);
+    if (!m_txDsp.setCtcss(r.toneOn, r.toneHz) && m_txDsp.configured()) {
+        qCWarning(lcSunSdrTx) << "TX CTCSS not applied" << r.toneOn << r.toneHz;
+    }
+}
+
+void SunSdrBackend::setSliceFmToneMode(int sliceId, const QString& mode)
+{
+    if (sliceId < 0 || sliceId > 3) return;
+    const QString m = mode.trimmed().toLower();
+    if (m != QLatin1String("off") && m != QLatin1String("ctcss_tx")) {
+        qCWarning(lcSunSdrTx) << "refusing unsupported FM tone mode" << mode;
+        return;
+    }
+    RepeaterState r = repeaterFor(sliceId);
+    r.toneOn = m == QLatin1String("ctcss_tx");
+    qCInfo(lcSunSdrTx) << "FM repeater:" << repeaterKey(sliceId) << "kHz tone" << m;
+    storeRepeater(sliceId, r);
+}
+
+void SunSdrBackend::setSliceFmToneValue(int sliceId, double hz)
+{
+    if (sliceId < 0 || sliceId > 3) return;
+    if (!std::isfinite(hz) || hz < 60.0 || hz > 260.0) {
+        qCWarning(lcSunSdrTx) << "refusing invalid CTCSS tone" << hz;
+        return;
+    }
+    RepeaterState r = repeaterFor(sliceId);
+    r.toneHz = hz;
+    qCInfo(lcSunSdrTx) << "FM repeater:" << repeaterKey(sliceId) << "kHz tone" << hz << "Hz";
+    storeRepeater(sliceId, r);
+}
+
+void SunSdrBackend::setSliceRepeaterOffsetDir(int sliceId, const QString& direction)
+{
+    if (sliceId < 0 || sliceId > 3) return;
+    const QString d = direction.trimmed().toLower();
+    if (d != QLatin1String("up") && d != QLatin1String("down")
+        && d != QLatin1String("simplex")) {
+        qCWarning(lcSunSdrTx) << "refusing invalid repeater offset direction" << direction;
+        return;
+    }
+    RepeaterState rep = repeaterFor(sliceId);
+    rep.direction = d;
+    if (d != QLatin1String("simplex") && rep.offsetHz <= 0.0) {
+        // Choosing a direction with no offset entered means the band's
+        // standard split, as every FM rig does; 0 Hz would be simplex.
+        const double rxHz = sliceRxFrequencyHz(sliceId);
+        if (rxHz >= 28'000'000.0 && rxHz < 30'000'000.0) rep.offsetHz = 100'000.0;
+        else if (rxHz >= 50'000'000.0 && rxHz < 54'000'000.0) rep.offsetHz = 1'000'000.0;
+        else if (rxHz >= 144'000'000.0 && rxHz < 148'000'000.0) rep.offsetHz = 600'000.0;
+        else if (rxHz >= 222'000'000.0 && rxHz < 225'000'000.0) rep.offsetHz = 1'600'000.0;
+        else if (rxHz >= 420'000'000.0 && rxHz < 450'000'000.0) rep.offsetHz = 5'000'000.0;
+    }
+    qCInfo(lcSunSdrTx) << "FM repeater:" << repeaterKey(sliceId) << "kHz offset" << d
+                       << rep.offsetHz << "Hz";
+    storeRepeater(sliceId, rep);
+}
+
+void SunSdrBackend::setSliceFmRepeaterOffset(int sliceId, double hz)
+{
+    if (sliceId < 0 || sliceId > 3) return;
+    if (!std::isfinite(hz) || hz < 0.0 || hz > 10'000'000.0) {
+        qCWarning(lcSunSdrTx) << "refusing invalid repeater offset" << hz;
+        return;
+    }
+    RepeaterState r = repeaterFor(sliceId);
+    r.offsetHz = std::round(hz);
+    qCInfo(lcSunSdrTx) << "FM repeater:" << repeaterKey(sliceId) << "kHz offset"
+                       << r.direction << r.offsetHz << "Hz";
+    storeRepeater(sliceId, r);
+}
+
+double SunSdrBackend::txReceiveFrequencyHz() const noexcept
+{
     if (m_txSliceId == 3 && m_rx2SubSliceActive) return m_rx2SubFrequencyHz;
     if (m_txSliceId == 2 && m_rx2Enabled) return m_rx2FrequencyHz;
     return m_txSliceId == 1 && m_subSliceActive ? m_subFrequencyHz : m_frequencyHz;
@@ -2653,6 +2835,7 @@ void SunSdrBackend::tune(double hz)
     delta.anf = applySliceAutoNotch(0);
     applySliceSquelch(0, delta);
     applySliceAudioBand(0, delta);
+    fillRepeaterState(0, delta);
     emit sliceChanged(0, delta);
     if (centerMoved) {
         m_viewCenterHz = m_panCenterHz;
@@ -2756,6 +2939,7 @@ void SunSdrBackend::setSliceMode(int sliceId, const QString& mode)
         delta.anf = applySliceAutoNotch(3);
         applySliceSquelch(3, delta);
         applySliceAudioBand(3, delta);
+        fillRepeaterState(3, delta);
         emit sliceChanged(3, delta);
         emit operatingStateChanged();
         return;
@@ -2772,6 +2956,7 @@ void SunSdrBackend::setSliceMode(int sliceId, const QString& mode)
         delta.anf = applySliceAutoNotch(2);
         applySliceSquelch(2, delta);
         applySliceAudioBand(2, delta);
+        fillRepeaterState(2, delta);
         emit sliceChanged(2, delta);
         emit operatingStateChanged();
         return;
@@ -2788,6 +2973,7 @@ void SunSdrBackend::setSliceMode(int sliceId, const QString& mode)
         delta.anf = applySliceAutoNotch(1);
         applySliceSquelch(1, delta);
         applySliceAudioBand(1, delta);
+        fillRepeaterState(1, delta);
         emit sliceChanged(1, delta);
         emit operatingStateChanged();
         return;
@@ -2817,6 +3003,7 @@ void SunSdrBackend::setSliceMode(int sliceId, const QString& mode)
     delta.anf = applySliceAutoNotch(0);
     applySliceSquelch(0, delta);
     applySliceAudioBand(0, delta);
+    fillRepeaterState(0, delta);
     emit sliceChanged(0, delta);
     emit operatingStateChanged();
 }
@@ -3175,18 +3362,68 @@ bool SunSdrBackend::submit(const TxCommandDatagram& datagram)
     return m_control.sendEncodedUnacknowledged(datagram.bytes);
 }
 
+void SunSdrBackend::logTxAudioAccounting(const char* when)
+{
+    const auto r = [](const std::atomic<quint64>& v) {
+        return static_cast<qulonglong>(v.load(std::memory_order_relaxed));
+    };
+    constexpr double kMsPerPacket = 5.12;
+    qCInfo(lcSunSdrTx).noquote()
+        << QStringLiteral("TX audio accounting (%1): band=%2 queued=%3 overrunDropped=%4 "
+                          "(%5 ms) sentAudio=%6 (%7 ms) silenceBefore=%8 silenceGaps=%9 "
+                          "maxDepth=%10/%11 blockedBeforeAdmit=%12 frames (%13 ms)")
+               .arg(QLatin1String(when))
+               .arg(m_currentBandIsVhf ? QStringLiteral("vhf") : QStringLiteral("hf"))
+               .arg(r(m_txAcct.enqueued))
+               .arg(r(m_txAcct.overrunDropped))
+               .arg(r(m_txAcct.overrunDropped) * kMsPerPacket, 0, 'f', 0)
+               .arg(r(m_txAcct.sentAudio))
+               .arg(r(m_txAcct.sentAudio) * kMsPerPacket, 0, 'f', 0)
+               .arg(r(m_txAcct.silenceBefore))
+               .arg(r(m_txAcct.silenceGaps))
+               .arg(m_txAcct.maxDepth.load(std::memory_order_relaxed))
+               .arg(kTxAudioQueueCapacity - 1)
+               .arg(r(m_txAcct.blockedFrames))
+               .arg(r(m_txAcct.blockedFrames) / 24.0, 0, 'f', 0);
+}
+
+void SunSdrBackend::logTxRfTimeline()
+{
+    m_txAcct.rfRecording.store(false, std::memory_order_relaxed);
+    const int n = std::min(m_txAcct.rfCount.load(), TxAudioAccounting::kRfSlots);
+    int maxAdc = 0;
+    for (int i = 0; i < n; ++i)
+        maxAdc = std::max(maxAdc, m_txAcct.rfAdc[i].load());
+    // "On" = forward count above half the session's peak.
+    int onFrom = -1, onTo = -1;
+    QStringList samples;
+    for (int i = 0; i < n; ++i) {
+        const int ms = m_txAcct.rfMs[i].load(), adc = m_txAcct.rfAdc[i].load();
+        if (maxAdc > 0 && adc * 2 > maxAdc) {
+            if (onFrom < 0) onFrom = ms;
+            onTo = ms;
+        }
+        samples << QStringLiteral("%1:%2").arg(ms).arg(adc);
+    }
+    qCInfo(lcSunSdrTx).noquote()
+        << QStringLiteral("TX RF timeline (ms from key start): audioSent %1..%2  unkey %3  "
+                          "RF>50%% %4..%5  peakAdc %6  samples=%7 [%8]")
+               .arg(m_txAcct.firstAudioMs.load()).arg(m_txAcct.lastAudioMs.load())
+               .arg(m_txAcct.unkeyMs.load()).arg(onFrom).arg(onTo).arg(maxAdc).arg(n)
+               .arg(samples.join(QLatin1Char(' ')));
+}
+
 bool SunSdrBackend::prepareAndFlush()
 {
+    m_txAcct.reset();
+    m_txAcctArmed = true;
     m_rxIqEnabled.store(false, std::memory_order_release);
     m_txSpectrumTimer->stop();
     m_txSpectrum.reset();
     m_txSpectrumBins.clear();
     m_displayTxSpectrumBins.clear();
     m_stream->stopIdleTraffic();
-    if (m_txPacerThread.joinable()) {
-        m_txPacerThread.request_stop();
-        m_txPacerThread.join();
-    }
+    retireTxPacerThread();
     m_txPacer.reset();
     m_txAudioAdmitted.store(false, std::memory_order_release);
     m_txDsp.endSession();
@@ -3229,9 +3466,24 @@ bool SunSdrBackend::stopDrainAndFlush() noexcept
 {
     m_txSpectrumTimer->stop();
     m_txAudioAdmitted.store(false, std::memory_order_release);
-    if (m_txPacerThread.joinable()) {
-        m_txPacerThread.request_stop();
-        m_txPacerThread.join();
+    retireTxPacerThread();
+    if (m_txAcctArmed) {
+        // Audio still queued here never reaches the wire: report it as such.
+        const std::size_t w = m_txAudioWrite.load(std::memory_order_acquire);
+        const std::size_t rd = m_txAudioRead.load(std::memory_order_acquire);
+        const std::size_t leftover = (w + kTxAudioQueueCapacity - rd) % kTxAudioQueueCapacity;
+        m_txAcct.unkeyMs.store(m_txAcct.nowMs(), std::memory_order_relaxed);
+        try {
+            if (leftover > 0)
+                qCInfo(lcSunSdrTx) << "TX audio discarded at unkey:" << leftover
+                                   << "packets (" << leftover * 5.12 << "ms)";
+            logTxAudioAccounting("unkey");
+            // Keep sampling forward power: the radio may radiate buffered IQ
+            // after MOX release. Report the whole envelope once it settles.
+            QTimer::singleShot(1500, this, [this] { logTxRfTimeline(); });
+        } catch (...) {
+        }
+        m_txAcctArmed = false;
     }
     m_txPacer.reset();
     m_txDsp.endSession();
@@ -3341,14 +3593,49 @@ void SunSdrBackend::reportRxHealth()
     m_rxHealthLast = now;
 }
 
+void SunSdrBackend::retireTxPacerThread()
+{
+    if (m_txPacerThread.joinable()) {
+        m_txPacerThread.request_stop();
+        int notStarted = 0;
+        if (!m_txPacerState.compare_exchange_strong(notStarted, 2,
+                                                    std::memory_order_acq_rel)) {
+            // Running: wait for its loop to end, at most one packet period
+            // plus a send. A thread that never started is cancelled above.
+            int state = m_txPacerState.load(std::memory_order_acquire);
+            while (state != 2) {
+                m_txPacerState.wait(state, std::memory_order_acquire);
+                state = m_txPacerState.load(std::memory_order_acquire);
+            }
+        }
+        m_retiredTxPacers.push_back(std::move(m_txPacerThread));
+    }
+    // Reap only threads that have fully exited, so this never blocks.
+    std::erase_if(m_retiredTxPacers, [](std::jthread& t) {
+#ifdef Q_OS_WIN
+        return !t.joinable()
+            || ::WaitForSingleObject(static_cast<HANDLE>(t.native_handle()), 0)
+                   == WAIT_OBJECT_0;
+#else
+        return !t.joinable();
+#endif
+    });
+}
+
 void SunSdrBackend::startTxPacerThread()
 {
     const qintptr descriptor = m_stream->socketDescriptor();
     const SunSdrTxResampler::Packet initialPacket = m_txPacket;
     const bool tuneActive = m_txTuneActive;
     constexpr std::uint16_t firstSequence = 0;
+    m_txPacerState.store(0, std::memory_order_release);
     m_txPacerThread = std::jthread(
         [this, descriptor, initialPacket, tuneActive, firstSequence](std::stop_token stop) {
+            int notStarted = 0;
+            if (!m_txPacerState.compare_exchange_strong(notStarted, 1,
+                                                        std::memory_order_acq_rel)) {
+                return;  // unkeyed before this thread got to run
+            }
             SunSdrTxResampler::Packet packet = initialPacket;
 #ifdef Q_OS_WIN
             const bool timerResolutionRaised = ::timeBeginPeriod(1) == TIMERR_NOERROR;
@@ -3416,10 +3703,21 @@ void SunSdrBackend::startTxPacerThread()
                     SunSdrTxResampler::Packet queued{};
                     if (dequeueTxAudioPacket(queued)) {
                         packet = queued;
+                        m_txAcct.sentAudio.fetch_add(1, std::memory_order_relaxed);
+                        {
+                            const int ms = m_txAcct.nowMs();
+                            if (!m_txAcct.sawAudio.exchange(true, std::memory_order_relaxed))
+                                m_txAcct.firstAudioMs.store(ms, std::memory_order_relaxed);
+                            m_txAcct.lastAudioMs.store(ms, std::memory_order_relaxed);
+                        }
                     } else {
                         // Silence is safer than replaying speech when capture stalls.
                         packet.fill({});
                         m_txPath.silencePadded.fetch_add(1, std::memory_order_relaxed);
+                        (m_txAcct.sawAudio.load(std::memory_order_relaxed)
+                             ? m_txAcct.silenceGaps
+                             : m_txAcct.silenceBefore)
+                            .fetch_add(1, std::memory_order_relaxed);
                     }
                 }
                 const auto datagram = encodeTxIq(sequence++, packet);
@@ -3449,6 +3747,10 @@ void SunSdrBackend::startTxPacerThread()
                 nextTarget += kTxPacketPeriod;
 #endif
             }
+            // No more datagrams from here: release the unkey path. Nothing
+            // below touches the backend.
+            m_txPacerState.store(2, std::memory_order_release);
+            m_txPacerState.notify_all();
 #ifdef Q_OS_WIN
             if (mmcss != nullptr) {
                 ::AvRevertMmThreadCharacteristics(mmcss);
@@ -3479,11 +3781,20 @@ bool SunSdrBackend::enqueueTxAudioPacket(
     }
     const std::size_t write = m_txAudioWrite.load(std::memory_order_relaxed);
     const std::size_t next = (write + 1) % kTxAudioQueueCapacity;
-    if (next == m_txAudioRead.load(std::memory_order_acquire)) {
+    const std::size_t read = m_txAudioRead.load(std::memory_order_acquire);
+    if (next == read) {
+        m_txAcct.overrunDropped.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    std::copy(packet.begin(), packet.end(), m_txAudioQueue[write].begin());
+    std::copy(packet.begin(), packet.end(), (*m_txAudioQueue)[write].begin());
     m_txAudioWrite.store(next, std::memory_order_release);
+    m_txAcct.enqueued.fetch_add(1, std::memory_order_relaxed);
+    const int depth = static_cast<int>(
+        (next + kTxAudioQueueCapacity - read) % kTxAudioQueueCapacity);
+    int seen = m_txAcct.maxDepth.load(std::memory_order_relaxed);
+    while (depth > seen
+           && !m_txAcct.maxDepth.compare_exchange_weak(seen, depth, std::memory_order_relaxed)) {
+    }
     return true;
 }
 
@@ -3493,7 +3804,7 @@ bool SunSdrBackend::dequeueTxAudioPacket(SunSdrTxResampler::Packet& packet) noex
     if (read == m_txAudioWrite.load(std::memory_order_acquire)) {
         return false;
     }
-    packet = m_txAudioQueue[read];
+    packet = (*m_txAudioQueue)[read];
     m_txAudioRead.store((read + 1) % kTxAudioQueueCapacity,
                         std::memory_order_release);
     return true;
@@ -3602,6 +3913,7 @@ bool SunSdrBackend::configureTxDsp()
     }
     m_txDsp.setProcessor(m_txProcessorEnabled,
                          static_cast<double>(m_txProcessorLevel) * 0.2);
+    applyTxCtcss();
     applyTxMonitor();
     return true;
 }
@@ -3611,7 +3923,14 @@ TxSessionPlan SunSdrBackend::makeTxSessionPlan() const
     const double transmitHz = txFrequencyHz();
     TxSessionPlan plan;
     plan.displayedCarrierHz = transmitHz;
+    // A repeater offset moves only the transmit carrier; on unkey the 2 m
+    // carrier register goes back to the receive frequency it held before.
+    plan.vhfCarrierRestoreHz = txReceiveFrequencyHz();
     plan.isVhf = transmitHz >= 62'000'000.0;
+    if (transmitHz != plan.vhfCarrierRestoreHz) {
+        qCInfo(lcSunSdrTx) << "TX on repeater offset: RX" << qint64(plan.vhfCarrierRestoreHz)
+                           << "Hz -> TX" << qint64(transmitHz) << "Hz";
+    }
     plan.restoreRxAntenna = !plan.isVhf;
     plan.rxConfigProfile = rxConfigProfile();
     plan.txAntenna = m_txAntenna == QLatin1String("A3")
@@ -3799,6 +4118,9 @@ void SunSdrBackend::submitTxAudio(const QByteArray& int16Stereo,
     if (!m_txAudioAdmitted.load(std::memory_order_acquire)
         || m_txTuneActive || sampleRateHz != 24'000
         || (int16Stereo.size() % 4) != 0) {
+        if (m_txAcctArmed)
+            m_txAcct.blockedFrames.fetch_add(
+                static_cast<quint64>(int16Stereo.size() / 4), std::memory_order_relaxed);
         return;
     }
     const auto* bytes = reinterpret_cast<const unsigned char*>(
@@ -4118,6 +4440,7 @@ void SunSdrBackend::publishInitialState()
     slice.anf = applySliceAutoNotch(0);
     applySliceSquelch(0, slice);
     applySliceAudioBand(0, slice);
+    fillRepeaterState(0, slice);
     slice.nr = applySliceNoiseReduction(0);
     slice.nb = applySliceNoiseBlanker(0);
     slice.nbLevel = m_nbLevel[0];
@@ -4156,6 +4479,7 @@ void SunSdrBackend::publishInitialState()
         subSlice.anf = applySliceAutoNotch(1);
         applySliceSquelch(1, subSlice);
         applySliceAudioBand(1, subSlice);
+        fillRepeaterState(1, subSlice);
         subSlice.nr = applySliceNoiseReduction(1);
         subSlice.nb = applySliceNoiseBlanker(1);
         subSlice.nbLevel = m_nbLevel[1];

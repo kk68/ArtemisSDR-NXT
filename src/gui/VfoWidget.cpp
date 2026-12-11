@@ -4513,6 +4513,7 @@ void VfoWidget::setTransmitting(bool tx)
         return;
     m_transmitting = tx;
     pushSmartMtrInput(); // switch the SmartMTR kind (signal <-> mic)
+    updateFreqLabel();   // FM repeater split: show the TX carrier while keyed
 }
 
 void VfoWidget::setReceiveMeterReading(
@@ -5439,7 +5440,15 @@ void VfoWidget::updateFreqLabel()
         return;
     }
 
-    long long hz = static_cast<long long>(std::round(m_slice->frequency() * 1e6));
+    double displayMhz = m_slice->frequency();
+    // While keyed on a repeater split the chip shows where the carrier
+    // actually is (RX ± offset), and returns to RX on unkey, as an FM rig does.
+    const QString sliceMode = m_slice->mode();
+    if (m_transmitting && m_slice->isTxSlice()
+        && (sliceMode == QLatin1String("FM") || sliceMode == QLatin1String("NFM"))) {
+        displayMhz += m_slice->txOffsetFreq();
+    }
+    long long hz = static_cast<long long>(std::round(displayMhz * 1e6));
     int mhzPart = static_cast<int>(hz / 1000000);
     int khzPart = static_cast<int>((hz / 1000) % 1000);
     int hzPart  = static_cast<int>(hz % 1000);

@@ -1,5 +1,6 @@
 #include "core/aprs/AprsPacket.h"
 
+#include <algorithm>
 #include <QRegularExpression>
 #include <QtMath>
 
@@ -394,13 +395,23 @@ void extractPositionWeather(Packet& pkt)
 
 bool parseMessage(const QString& body, Packet& pkt)
 {
-    // body excludes the ':' DTI. Addressee field is exactly 9 chars + ':'.
-    if (body.size() < 10 || body.at(9) != QLatin1Char(':'))
+    // body excludes the ':' DTI. The spec's addressee field is exactly 9 chars
+    // + ':', but gated traffic is not always padded to 9 (an IGate reply to
+    // K0KOZ-7 arrived as "K0KOZ-7 :ack6", 2026-12-10). Accept the first ':'
+    // within the 9-character field when what precedes it is one token.
+    int sep = -1;
+    for (int i = 1; i < std::min<int>(10, body.size()); ++i) {
+        if (body.at(i) == QLatin1Char(':')) {
+            sep = i;
+            break;
+        }
+    }
+    if (sep < 0)
         return false;
-    pkt.addressee = body.left(9).trimmed().toUpper();
-    if (pkt.addressee.isEmpty())
+    pkt.addressee = body.left(sep).trimmed().toUpper();
+    if (pkt.addressee.isEmpty() || pkt.addressee.contains(QLatin1Char(' ')))
         return false;
-    QString text = body.mid(10);
+    QString text = body.mid(sep + 1);
 
     static const QRegularExpression ackRej(
         QStringLiteral("^(ack|rej)([A-Za-z0-9]{1,5})$"));
@@ -424,10 +435,68 @@ bool parseMessage(const QString& body, Packet& pkt)
 
 } // namespace
 
+namespace {
+
+// APRS third-party traffic (spec ch. 17): "}SRC>DST,PATH:info". Every reply an
+// IGate gates from the internet to RF arrives this way (WXBOT answers, acks to
+// our messages). Unwrapped, the inner packet is parsed as if heard directly,
+// so the messenger sees its ack and the reply; left wrapped, it retried every
+// message to the limit and never showed the answer (KK68, 2026-12-10).
+std::optional<ax25::Frame> thirdPartyInnerFrame(const QByteArray& body)
+{
+    const int colon = body.indexOf(':');
+    const int gt = body.indexOf('>');
+    if (colon <= 0 || gt <= 0 || gt > colon)
+        return std::nullopt;
+    const QString header = QString::fromLatin1(body.left(colon));
+    const QString source = header.left(gt);
+    const QStringList route = header.mid(gt + 1).split(QLatin1Char(','));
+    const auto src = ax25::Address::parse(source);
+    const auto dst = ax25::Address::parse(route.value(0));
+    if (!src || !dst)
+        return std::nullopt;
+    ax25::Frame inner = ax25::Frame::makeUI(*dst, *src, {}, body.mid(colon + 1));
+    // Internet path elements (TCPIP, qAR, 7-character calls) need not be
+    // valid AX.25 addresses; keep the ones that are, for display only.
+    for (int i = 1; i < route.size() && inner.via.size() < 8; ++i) {
+        QString hop = route.at(i).trimmed();
+        const bool repeated = hop.endsWith(QLatin1Char('*'));
+        if (repeated)
+            hop.chop(1);
+        if (auto a = ax25::Address::parse(hop)) {
+            a->hasBeenRepeated = repeated;
+            inner.via.append(*a);
+        }
+    }
+    return inner;
+}
+
+std::optional<Packet> parseFrameAtDepth(const ax25::Frame& frame, int depth);
+
+} // namespace
+
 std::optional<Packet> parseFrame(const ax25::Frame& frame)
+{
+    return parseFrameAtDepth(frame, 0);
+}
+
+namespace {
+
+std::optional<Packet> parseFrameAtDepth(const ax25::Frame& frame, int depth)
 {
     if (frame.type != ax25::FrameType::UI || frame.info.isEmpty())
         return std::nullopt;
+
+    // One level of third-party nesting is all the spec allows in practice;
+    // the cap also bounds recursion on a malicious "}}}}..." payload.
+    if (frame.info.at(0) == '}' && depth < 2) {
+        if (auto inner = thirdPartyInnerFrame(frame.info.mid(1))) {
+            if (auto pkt = parseFrameAtDepth(*inner, depth + 1)) {
+                pkt->viaThirdParty = true;
+                return pkt;
+            }
+        }
+    }
 
     Packet pkt;
     pkt.source = frame.src.toString();
@@ -565,6 +634,8 @@ std::optional<Packet> parseFrame(const ax25::Frame& frame)
     }
     return pkt;
 }
+
+} // namespace
 
 QString encodeUncompressedPosition(double lat, double lon,
                                    char symbolTable, char symbolCode,

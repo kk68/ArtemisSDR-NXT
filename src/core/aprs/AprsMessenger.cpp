@@ -57,9 +57,29 @@ void AprsMessenger::onPacket(const aprs::Packet& packet)
 {
     if (!m_myAddress.isValid())
         return;
-    // Ignore our own frames coming back around a digipeater.
-    if (packet.source.compare(m_myAddress.toString(), Qt::CaseInsensitive) == 0)
+    if (packet.source.compare(m_myAddress.toString(), Qt::CaseInsensitive) == 0) {
+        // Our own message heard back as third-party traffic means an IGate
+        // put it on APRS-IS: it reached the internet, where WXBOT, SMSGTE and
+        // the other services live. Re-sending it only spams the channel, so
+        // stop. (2026-12-11: KD3BWF-2 echoed SMSGTE {9 back to us while we
+        // kept retrying.) A plain digipeated copy proves nothing and is ignored.
+        if (packet.viaThirdParty && packet.type == aprs::PacketType::Message
+            && !packet.messageNo.isEmpty()) {
+            for (Message& m : m_messages) {
+                if (m.outgoing && m.msgNo == packet.messageNo
+                    && m.counterpart.compare(packet.addressee, Qt::CaseInsensitive) == 0
+                    && (m.state == State::Sent || m.state == State::Pending)) {
+                    m.state = State::Acked;
+                    emit activity(QStringLiteral("APRS message %1 to %2 reached the "
+                                                 "internet (IGate echo heard); retries stopped.")
+                                      .arg(m.msgNo, m.counterpart));
+                    scheduleSave();
+                    emit messagesChanged();
+                }
+            }
+        }
         return;
+    }
 
     if (packet.type == aprs::PacketType::MessageAck
         || packet.type == aprs::PacketType::MessageRej) {
@@ -92,6 +112,23 @@ void AprsMessenger::onPacket(const aprs::Packet& packet)
     // gets through, and a duplicate means our previous ack was lost.
     if (!packet.messageNo.isEmpty())
         transmitText(aprs::encodeAck(packet.source, packet.messageNo));
+
+    // A reply from the station we're waiting on proves our message arrived,
+    // even when its ack was lost on the way back (common on RF: the ack and
+    // the reply often go out through different IGates). Close out what we
+    // were retrying to that station so it stops re-sending a delivered message.
+    for (Message& m : m_messages) {
+        if (m.outgoing
+            && m.counterpart.compare(packet.source, Qt::CaseInsensitive) == 0
+            && (m.state == State::Sent || m.state == State::Pending)) {
+            m.state = State::Acked;
+            emit activity(QStringLiteral("APRS message %1 to %2 delivered "
+                                         "(reply received; ack not heard).")
+                              .arg(m.msgNo, m.counterpart));
+            scheduleSave();
+            emit messagesChanged();
+        }
+    }
 
     // Duplicate detection: same station re-sending the same message within a
     // few minutes. APRS clients reuse small message numbers freely (often
@@ -176,6 +213,24 @@ void AprsMessenger::transmitText(const QString& infoText)
     emit transmitFrame(frame.encode());
 }
 
+void AprsMessenger::cancelPending(const QString& reason)
+{
+    bool changed = false;
+    for (Message& m : m_messages) {
+        if (!m.outgoing || (m.state != State::Sent && m.state != State::Pending))
+            continue;
+        m.state = State::Failed;
+        emit activity(QStringLiteral("APRS message %1 to %2 retries stopped (%3).")
+                          .arg(m.msgNo, m.counterpart, reason));
+        changed = true;
+    }
+    m_retryTimer.stop();
+    if (changed) {
+        scheduleSave();
+        emit messagesChanged();
+    }
+}
+
 void AprsMessenger::serviceRetries()
 {
     const QDateTime now = QDateTime::currentDateTimeUtc();
@@ -197,7 +252,8 @@ void AprsMessenger::serviceRetries()
             continue;
         }
         m.tries += 1;
-        m.nextTryUtc = now.addSecs(kRetryIntervalSecs);
+        // Back off: 30 s after the 1st send, 60 s after the 2nd, 120 s ...
+        m.nextTryUtc = now.addSecs(qint64(kRetryIntervalSecs) << (m.tries - 1));
         transmitText(aprs::encodeMessage(m.counterpart, m.text, m.msgNo));
         emit activity(QStringLiteral("APRS message %1 to %2 retry %3/%4.")
                           .arg(m.msgNo, m.counterpart)

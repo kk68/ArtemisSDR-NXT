@@ -32,6 +32,9 @@ enum class TxIntentSource : std::uint8_t {
 
 struct TxSessionPlan {
     double displayedCarrierHz = 0.0;
+    // 2 m carrier register value written after MOX release; 0 means
+    // displayedCarrierHz (simplex). Differs under an FM repeater offset.
+    double vhfCarrierRestoreHz = 0.0;
     bool isVhf = false;
     HfTxAntenna txAntenna = HfTxAntenna::A2;
     std::uint8_t rawDrive = 0;

@@ -4636,6 +4636,10 @@ target_include_directories(sunsdr_tx_dsp_test PRIVATE src)
 target_link_libraries(sunsdr_tx_dsp_test PRIVATE aethercore Qt6::Core)
 add_test(NAME sunsdr_tx_dsp_test COMMAND sunsdr_tx_dsp_test)
 
+add_executable(ax25_sunsdr_fm_loopback_test tests/ax25_sunsdr_fm_loopback_test.cpp)
+target_include_directories(ax25_sunsdr_fm_loopback_test PRIVATE src)
+target_link_libraries(ax25_sunsdr_fm_loopback_test PRIVATE aethercore Qt6::Core)
+
 add_executable(client_dsp_persistence_test
     tests/client_dsp_persistence_test.cpp)
 target_include_directories(client_dsp_persistence_test PRIVATE src tests)

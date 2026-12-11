@@ -64,6 +64,10 @@ public:
     QVector<Message> messages() const { return m_messages; }
     int unreadCount() const;
     void markAllRead();
+    // Stop retrying every outgoing message still awaiting an ack (marks them
+    // Failed). Called when the operator turns the modem off, so a retry can't
+    // switch it back on and key the transmitter.
+    void cancelPending(const QString& reason);
     void clear();
 
 signals:
@@ -88,8 +92,11 @@ private:
     QTimer m_retryTimer;    // periodic scan for due retransmissions
     QTimer m_saveCoalesce;  // single-shot, HeardList-style coalesced save
 
+    // First retry after 30 s, then the wait doubles (30, 60 s): 3 sends over
+    // 90 s, failed at 210 s. Was a fixed 30 s x 4, which filled the channel
+    // with copies whenever the ack path was weak.
     static constexpr int kRetryIntervalSecs = 30;
-    static constexpr int kMaxTries = 4;
+    static constexpr int kMaxTries = 3;
     static constexpr int kMaxStoredMessages = 500;
 };
 

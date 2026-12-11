@@ -556,6 +556,23 @@ bool WdspChannel::setTxLevelerEnabled(bool enabled) noexcept
     return true;
 }
 
+bool WdspChannel::setTxCtcss(bool enabled, double toneHz) noexcept
+{
+    if (m_config.direction != Direction::Transmit || !std::isfinite(toneHz)
+        || toneHz < 60.0 || toneHz > 260.0 || !beginControlOperation()) {
+        return false;
+    }
+    {
+        const std::scoped_lock setupLock(g_setupMutex);
+        SetTXACTCSSFreq(m_channelId, toneHz);
+        SetTXACTCSSRun(m_channelId, enabled ? 1 : 0);
+    }
+    m_config.txCtcssEnabled = enabled;
+    m_config.txCtcssHz = toneHz;
+    endControlOperation();
+    return true;
+}
+
 bool WdspChannel::setTxTwoToneGenerator(bool on, double f1Hz, double f2Hz, double magnitude) noexcept
 {
     if (m_config.direction != Direction::Transmit || m_channelId < 0) return false;
@@ -926,6 +943,8 @@ bool WdspChannel::validateConfig(const Config& config, std::string* error) noexc
             || config.txAmCarrierLevel < 0.0 || config.txAmCarrierLevel > 1.0
             || !std::isfinite(config.txFmDeviationHz)
             || config.txFmDeviationHz <= 0.0
+            || !std::isfinite(config.txCtcssHz)
+            || config.txCtcssHz < 60.0 || config.txCtcssHz > 260.0
             || !std::isfinite(config.txPanelGain) || config.txPanelGain < 0.0
             || config.txAlcDecayMs < 0
             || !std::isfinite(config.txAlcMaximumGainDb)
@@ -1245,6 +1264,7 @@ void WdspChannel::open() noexcept
         SetTXABandpassFreqs(m_channelId, m_config.filterLowHz, m_config.filterHighHz);
         SetTXAAMCarrierLevel(m_channelId, m_config.txAmCarrierLevel);
         SetTXAFMDeviation(m_channelId, m_config.txFmDeviationHz);
+        SetTXACTCSSFreq(m_channelId, m_config.txCtcssHz);
         SetTXACTCSSRun(m_channelId, m_config.txCtcssEnabled ? 1 : 0);
         SetTXACFIRRun(m_channelId, m_config.txCfirEnabled ? 1 : 0);
         SetTXAEQRun(m_channelId, m_config.txEqualizerEnabled ? 1 : 0);

@@ -57,6 +57,8 @@ public:
     bool setMicrophoneGain(double linearGain) noexcept;
     bool setCfirEnabled(bool enabled) noexcept;
     bool setProcessor(bool enabled, double gainDb) noexcept;
+    // FM repeater access tone; ignored by the modulator outside FM.
+    bool setCtcss(bool enabled, double toneHz) noexcept;
     bool setLevelerEnabled(bool enabled) noexcept;
     void setVhfOutputProfile(bool enabled) noexcept;
     void setPacketHandler(PacketHandler handler);

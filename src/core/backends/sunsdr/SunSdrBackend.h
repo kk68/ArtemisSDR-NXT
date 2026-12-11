@@ -23,6 +23,7 @@
 #include <mutex>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <thread>
 #include <deque>
 
@@ -70,6 +71,12 @@ public:
     void setSliceNoiseBlanker(int sliceId, bool on, int level) override;
     [[nodiscard]] bool appliedNoiseBlanker(int sliceId) const;
     void setSliceSquelch(int sliceId, bool on, int level) override;
+    // FM repeater: transmit on RX ± offset with an optional CTCSS tone.
+    void setSliceFmToneMode(int sliceId, const QString& mode) override;
+    void setSliceFmToneValue(int sliceId, double hz) override;
+    void setSliceRepeaterOffsetDir(int sliceId, const QString& direction) override;
+    void setSliceFmRepeaterOffset(int sliceId, double hz) override;
+    [[nodiscard]] double repeaterTxShiftHz(int sliceId) const noexcept;
     [[nodiscard]] bool appliedSquelch(int sliceId) const;
     [[nodiscard]] int appliedSquelchLevel(int sliceId) const;
     void setSliceAudioMute(int sliceId, bool mute) override;
@@ -176,7 +183,11 @@ private:
     void restoreTxSetpoints(const QJsonObject& txSetpoints);
     QJsonObject captureTxSetpoints() const;
     [[nodiscard]] double txFrequencyHz() const noexcept;
+    [[nodiscard]] double txReceiveFrequencyHz() const noexcept;
     [[nodiscard]] const QString& txMode() const noexcept;
+    void applyTxCtcss();
+    void emitRepeaterState(int sliceId);
+    void fillRepeaterState(int sliceId, SliceDelta& delta) const;
     void syncNotchTuneFrequencies();
     void seedNotches(hl2::Hl2RxDsp& dsp, double tuneHz);
     void seedAllNotches();
@@ -193,6 +204,14 @@ private:
     SunSdrTxSessionController m_txSession;
     SunSdrTxPacketPacer m_txPacer;
     std::jthread m_txPacerThread;
+    // Unkey waits for the pacer LOOP to end (no datagram after release), never
+    // for the thread to exit: Windows holds thread exit (and start) while any
+    // DLL is loading, and a VST plugin loading at start-up that needs the GUI
+    // thread then deadlocks a GUI thread blocked in join(). 0 = not started,
+    // 1 = sending, 2 = finished or cancelled before it started.
+    std::atomic<int> m_txPacerState{2};
+    std::vector<std::jthread> m_retiredTxPacers;
+    void retireTxPacerThread();
     // connectRadio builds the four receive chains here (FFTW planning on a
     // cold machine takes long enough to freeze the GUI); openSession runs
     // when it is done. The generation orphans a setup that was disconnected
@@ -205,11 +224,63 @@ private:
     std::unique_ptr<Resampler> m_txAudioResampler;
     std::array<float, SunSdrTxDsp::kInputSamples> m_txMicBlock{};
     std::size_t m_txMicFill = 0;
-    static constexpr std::size_t kTxAudioQueueCapacity = 32;
-    std::array<SunSdrTxResampler::Packet, kTxAudioQueueCapacity> m_txAudioQueue{};
+    // 5.12 ms a packet. This bounds how far a producer may run ahead of the
+    // wire clock, not the latency: a live mic stays a block or two deep. 32
+    // (~159 ms) was smaller than the AX.25 modem's deliberate 120 ms lead plus
+    // one thread-hop stall, and a full queue drops the newest packet, which on
+    // 2 m FM APRS removed whole stretches of the frame on air.
+    static constexpr std::size_t kTxAudioQueueCapacity = 128;
+    // Heap-held: at 128 packets the ring is ~200 KB, too large to live inside
+    // an object that tests (and any caller) may construct on the stack.
+    std::unique_ptr<std::array<SunSdrTxResampler::Packet, kTxAudioQueueCapacity>>
+        m_txAudioQueue = std::make_unique<
+            std::array<SunSdrTxResampler::Packet, kTxAudioQueueCapacity>>();
     std::atomic<std::size_t> m_txAudioWrite{0};
     std::atomic<std::size_t> m_txAudioRead{0};
     std::atomic<bool> m_txAudioAdmitted{false};
+    // Per-transmission audio accounting, logged once at unkey: every place a
+    // TX audio sample can be lost between submitTxAudio() and the wire.
+    struct TxAudioAccounting {
+        std::atomic<quint64> blockedFrames{0};   // submitted before admission / while tuning
+        std::atomic<quint64> enqueued{0};        // DSP packets queued for the wire
+        std::atomic<quint64> overrunDropped{0};  // DSP packets dropped: queue full
+        std::atomic<quint64> sentAudio{0};       // wire packets carrying DSP output
+        std::atomic<quint64> silenceBefore{0};   // zero-IQ packets before the first audio
+        std::atomic<quint64> silenceGaps{0};     // zero-IQ packets after audio began
+        std::atomic<int> maxDepth{0};            // deepest queue seen, packets
+        std::atomic<bool> sawAudio{false};
+        // Timeline, ms since prepareAndFlush (key-up start).
+        std::atomic<long long> t0Ns{0};
+        std::atomic<int> firstAudioMs{-1};
+        std::atomic<int> lastAudioMs{-1};
+        std::atomic<int> unkeyMs{-1};
+        // Radio forward-power telemetry while keyed and for 1.5 s after.
+        static constexpr int kRfSlots = 512;
+        std::array<std::atomic<int>, kRfSlots> rfMs{};
+        std::array<std::atomic<int>, kRfSlots> rfAdc{};
+        std::atomic<int> rfCount{0};
+        std::atomic<bool> rfRecording{false};
+        void reset() noexcept
+        {
+            blockedFrames = 0; enqueued = 0; overrunDropped = 0; sentAudio = 0;
+            silenceBefore = 0; silenceGaps = 0; maxDepth = 0; sawAudio = false;
+            firstAudioMs = -1; lastAudioMs = -1; unkeyMs = -1; rfCount = 0;
+            t0Ns = steadyNs();
+            rfRecording = true;
+        }
+        static long long steadyNs() noexcept
+        {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                       std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+        int nowMs() const noexcept
+        {
+            return static_cast<int>((steadyNs() - t0Ns.load()) / 1'000'000);
+        }
+    } m_txAcct;
+    std::atomic<bool> m_txAcctArmed{false};
+    void logTxRfTimeline();
+    void logTxAudioAccounting(const char* when);
     std::atomic<bool> m_rxIqEnabled{true};
     std::atomic<bool> m_firstIqPending{false};
     // sunsdr-rx thread only: once-per-second receive-health report state.
@@ -441,6 +512,20 @@ private:
     int m_txMicGain = 50;
     int m_txMonitorLevel = 0;
     int m_txProcessorLevel = 0;
+    struct RepeaterState {
+        QString direction = QStringLiteral("simplex");  // simplex | up | down
+        double offsetHz = 0.0;
+        bool toneOn = false;
+        double toneHz = 100.0;
+    };
+    // Remembered per receive frequency (key: kHz), persisted with the
+    // operating state. A frequency never set up is simplex, no tone, so an
+    // offset left on a repeater can never follow the VFO to 144.390.
+    QJsonObject m_repeaterMemory;
+    [[nodiscard]] double sliceRxFrequencyHz(int sliceId) const noexcept;
+    [[nodiscard]] QString repeaterKey(int sliceId) const;
+    [[nodiscard]] RepeaterState repeaterFor(int sliceId) const;
+    void storeRepeater(int sliceId, const RepeaterState& state);
     bool m_txMonitorEnabled = false;
     bool m_txProcessorEnabled = false;
     // Push m_txMonitorEnabled/m_txMonitorLevel into the TX DSP's MON tap.

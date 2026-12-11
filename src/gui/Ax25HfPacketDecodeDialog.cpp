@@ -151,6 +151,20 @@ constexpr int kTxLeadMs = 200;
 // runtime value lives in m_txTailMs. Too short clips the end of our frame.
 constexpr int kTxTailDefaultMs = 150;
 constexpr int kTxChunkMs = 20;
+// Silence fed after every frame. A host-DSP transmitter (SunSDR, HL2, ANAN:
+// WDSP TXA plus resamplers) holds 200-300 ms of audio in its pipeline and only
+// emits it when more input arrives. The modem used to stop feeding at the
+// last flag, so the closing flags and the end of the FCS stayed in the
+// pipeline and were discarded at unkey: every frame went out truncated and no
+// digipeater or IGate could decode it (KK68, 2 m APRS, 2026-12-10, confirmed
+// from an on-air recording: preamble present, closing flags absent). The tail
+// timer alone cannot fix it, because time passing does not push the pipeline.
+// tests/ax25_sunsdr_fm_loopback_test: 0-200 ms of trailing silence fails to
+// decode, 300 ms and more decodes (24->48 kHz resampler + WDSP). On the air
+// (SunSDR, 2026-12-10) 400 ms of flush lengthened the radiated audio by only
+// ~300 ms, i.e. right at that threshold, so 1000 ms leaves clear margin; the
+// cost is ~0.6 s more unmodulated carrier per frame.
+constexpr int kTxDspFlushMs = 1000;
 // TX jitter buffer: how far ahead of real time we keep the radio's TX FIFO.
 // The pacer runs on the GUI thread, which jitters under RX-decode / diagnostics
 // / render load (measured stalls of 40-55 ms). Front-loading this much audio
@@ -2001,6 +2015,11 @@ void Ax25HfPacketDecodeDialog::setDecodeEnabled(bool enabled)
             m_kissTxQueue.clear();
         }
         m_kissTxBusyRetries = 0;
+        // Turning the modem off means "stop transmitting". Without this an
+        // APRS message retry fired 8 s later, re-enabled the modem itself and
+        // keyed up again (2026-12-11, SMSGTE message 9).
+        if (m_aprsMessenger)
+            m_aprsMessenger->cancelPending(QStringLiteral("modem turned off"));
         // Drop both connected-mode sessions silently — a graceful DISC would
         // key the transmitter we were just told to stop using, and the peer
         // cannot be heard anyway. This is also what clears the terminal's
@@ -2149,6 +2168,11 @@ void Ax25HfPacketDecodeDialog::beginTransmission(const Ax25TransmitResult& tx, b
     m_txFromKiss = fromKiss;
     m_pendingTx = tx;
     m_txPcm = tx.stereoFloat32Pcm;
+    // Push the whole frame through the transmitter's DSP (kTxDspFlushMs).
+    // Stereo float32 zeros are all-bits-zero, so a zero fill is silence.
+    m_txPcm.append(QByteArray(static_cast<qsizetype>(tx.sampleRate) * kTxDspFlushMs / 1000
+                                  * 2 * static_cast<qsizetype>(sizeof(float)),
+                              '\0'));
     m_txOffsetBytes = 0;
     m_txChunkIndex = 0;
     const qsizetype chunkBytes = static_cast<qsizetype>(tx.sampleRate)

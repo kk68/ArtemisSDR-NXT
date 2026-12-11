@@ -107,8 +107,15 @@ void SunSdrStream::startIdleTraffic()
     }
     if (m_socket->state() != QAbstractSocket::ConnectedState || m_radio.isNull())
         return;
-    if (m_idleThread.joinable())
+    if (m_idleThread.joinable()) {
+        const std::lock_guard<std::mutex> lock(m_idleSendMutex);
+        m_idlePaused = false;
         return;
+    }
+    {
+        const std::lock_guard<std::mutex> lock(m_idleSendMutex);
+        m_idlePaused = false;
+    }
     const qintptr descriptor = m_socket->socketDescriptor();
     m_idleThread = std::jthread([this, descriptor](std::stop_token stop) {
         runIdlePacer(std::move(stop), descriptor);
@@ -122,6 +129,13 @@ void SunSdrStream::stopIdleTraffic()
                                   Qt::BlockingQueuedConnection);
         return;
     }
+    // Pause, never join, on the keying path (see m_idleSendMutex).
+    const std::lock_guard<std::mutex> lock(m_idleSendMutex);
+    m_idlePaused = true;
+}
+
+void SunSdrStream::haltIdleThread()
+{
     if (m_idleThread.joinable()) {
         m_idleThread.request_stop();
         m_idleThread.join();
@@ -168,18 +182,23 @@ void SunSdrStream::runIdlePacer(std::stop_token stop, qintptr descriptor) noexce
             break;
         idle[6] = static_cast<std::uint8_t>(sequence);
         idle[7] = static_cast<std::uint8_t>(sequence >> 8);
+        {
+            const std::lock_guard<std::mutex> lock(m_idleSendMutex);
+            if (!m_idlePaused) {
 #ifdef Q_OS_WIN
-        const int sent = ::send(static_cast<SOCKET>(descriptor),
-                                reinterpret_cast<const char*>(idle.data()),
-                                static_cast<int>(idle.size()), 0);
+                const int sent = ::send(static_cast<SOCKET>(descriptor),
+                                        reinterpret_cast<const char*>(idle.data()),
+                                        static_cast<int>(idle.size()), 0);
 #else
-        const ssize_t sent = ::send(static_cast<int>(descriptor), idle.data(),
-                                    idle.size(), 0);
+                const ssize_t sent = ::send(static_cast<int>(descriptor), idle.data(),
+                                            idle.size(), 0);
 #endif
-        if (sent == static_cast<decltype(sent)>(idle.size())) {
-            m_idleSent.fetch_add(1, std::memory_order_relaxed);
-            m_txBytes.fetch_add(idle.size(), std::memory_order_relaxed);
-            ++sequence;
+                if (sent == static_cast<decltype(sent)>(idle.size())) {
+                    m_idleSent.fetch_add(1, std::memory_order_relaxed);
+                    m_txBytes.fetch_add(idle.size(), std::memory_order_relaxed);
+                    ++sequence;
+                }
+            }
         }
         next += kPeriod;
         const auto now = Clock::now();
@@ -215,7 +234,7 @@ void SunSdrStream::close()
                                   Qt::BlockingQueuedConnection);
         return;
     }
-    stopIdleTraffic();
+    haltIdleThread();
     m_socket->close();
     m_radio.clear();
     m_handler = {};

@@ -87,6 +87,10 @@ struct Packet {
     WeatherReport weather;
 
     QString infoText;    // the whole raw info field, for logging/raw view
+
+    // True when this packet was unwrapped from '}' third-party traffic, i.e.
+    // it passed through APRS-IS and an IGate put it back on RF.
+    bool viaThirdParty{false};
 };
 
 // Parse a decoded AX.25 frame into an APRS packet. Returns nullopt when the

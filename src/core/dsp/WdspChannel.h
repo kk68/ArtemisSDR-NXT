@@ -85,6 +85,9 @@ public:
         double txAmCarrierLevel = 0.5;
         double txFmDeviationHz = 5000.0;
         bool txCtcssEnabled = false;
+        // Sub-audible tone for FM repeater access. Applied with the run flag so
+        // a rebuilt channel keeps the operator's tone rather than WDSP's 100 Hz.
+        double txCtcssHz = 100.0;
         double txPanelGain = 1.0;
         bool txCfirEnabled = true;
         // Optional spectral-shaping stages are explicit even when bypassed;
@@ -178,6 +181,8 @@ public:
     bool setTxCfirEnabled(bool enabled) noexcept;
     bool setTxCompressor(bool enabled, double gainDb) noexcept;
     bool setTxLevelerEnabled(bool enabled) noexcept;
+    // FM transmit CTCSS (repeater access tone). Hz in 60..260.
+    bool setTxCtcss(bool enabled, double toneHz) noexcept;
 
     // Two-tone test signal from the TXA output generator (WDSP gen1, sits
     // after the microphone chain and before the PureSignal corrector, so a

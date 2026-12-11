@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <mutex>
 #include <span>
 #include <thread>
 
@@ -72,12 +73,20 @@ private slots:
 
 private:
     void runIdlePacer(std::stop_token stop, qintptr descriptor) noexcept;
+    // Ends the pacer thread (socket close / destruction only).
+    void haltIdleThread();
     void publishLinkCountersIfDue();
 
     QUdpSocket* m_socket = nullptr;
     // RX-idle stream: sent from its own steadily scheduled thread, never from
     // this object's thread, which blocks inside WDSP for every audio block.
     std::jthread m_idleThread;
+    // Keying only pauses the pacer: joining a thread waits for its exit,
+    // and Windows holds every thread exit while any DLL is still loading
+    // (a VST plugin at start-up), which froze the GUI on MOX. Held across
+    // each send, so after stopIdleTraffic() returns no idle datagram follows.
+    std::mutex m_idleSendMutex;
+    bool m_idlePaused = false;
     QHostAddress m_radio;
     quint16 m_sourcePort = kStreamPort;
     FrameHandler m_handler;

@@ -1,11 +1,47 @@
 # SunSDR2 DX feature ledger
 
-Last updated: 2026-12-01. Upstream base:
+Last updated: 2026-12-11. Upstream base:
 `586223dee0be201f8a4a2318562fe08e14e52b40`. SunSDR head at creation:
 `b6187384`.
 
 **Done** means implemented and covered by tests or documented live RX use.
 **Partial** means useful with a known gap. **Planned** means not product-enabled.
+
+## 2 m FM repeater offset, CTCSS and APRS TX (2026-12-11)
+
+**Repeater offset and CTCSS.** The FM applet's offset direction, offset and
+tone controls now reach the SunSDR (`setSliceRepeaterOffsetDir`,
+`setSliceFmRepeaterOffset`, `setSliceFmToneMode`, `setSliceFmToneValue`).
+The TX carrier is `txReceiveFrequencyHz() + repeaterTxShiftHz()` in FM/NFM
+only, and the post-TX carrier restore returns to the receive frequency
+(`TxSessionPlan::vhfCarrierRestoreHz`). Choosing a direction with offset 0
+fills the standard split (10 m 100 kHz, 6 m 1 MHz, 2 m 600 kHz, 1.25 m
+1.6 MHz, 70 cm 5 MHz). The tone runs through WDSP TXA's CTCSS generator
+(`WdspChannel::setTxCtcss`, `SetTXACTCSSFreq` now declared in
+`aether_wdsp.h`). Offset, direction and tone are remembered per receive
+frequency (kHz key, 500 entries) in the `fmRepeater` operating-state
+extension, which `RadioStateMemory` now admits in the Tuning domain (the
+store had silently dropped it). While keyed in FM the VFO shows the TX
+frequency. Live 2026-12-10: 147.300 +600 kHz / 146.2 Hz opened the repeater.
+
+**No GUI-thread joins on TX/idle threads.** `SunSdrStream::stopIdleTraffic`
+pauses the idle pacer under a mutex instead of joining it (the thread is
+joined only in `close()`), and `SunSdrBackend` retires the TX pacer thread
+(`retireTxPacerThread`) instead of joining it on the GUI thread. A join while
+a VST DLL was loading deadlocked on the Windows loader lock and froze the app
+(seen 2026-12-10 with cdb stacks).
+
+**APRS / AX.25 TX truncation.** The host TX chain (WDSP TXA plus resamplers)
+holds 200-300 ms of audio, and the modem stopped feeding at the last flag, so
+the closing flags and FCS never left the radio and no APRS packet was ever
+decoded. `Ax25HfPacketDecodeDialog::beginTransmission` now appends 1000 ms of
+silence (`kTxDspFlushMs`) to every AX.25 transmission. `ax25_sunsdr_fm_loopback_test`
+(build-only, not registered) sweeps the flush: 0-200 ms fails, 300 ms and up
+decodes. Live 2026-12-10: beacons and WXBOT/SMSGTE messages reached APRS-IS
+via W4TTU-10, and WXBOT replies were received.
+
+Tests: `sunsdr_backend_test`, `sunsdr_tx_dsp_test`, `radio_state_memory_test`,
+`aprs_messenger_test`, `aprs_packet_test`.
 
 ## VST wet mix aligns the dry to plug-in latency (2026-11-16)
 
@@ -316,7 +352,7 @@ the operator's branch-only promotion rule are recorded in
 | External PA preference | Done / live certification required | Per-band persisted `xPA` TX control with an explicit warning-style checked state and `xPA ON` label. Artemis ordering is preserved: no unconditional `0x24=0` entry write; enable only after MOX, disable before MOX release. Changes while keyed are refused. |
 | TX spectral-cleanliness chain | Done offline / live two-tone certification required | Artemis-equivalent WDSP TX CFIR (operator `CFIR ON/OFF`, default ON, per-band persistence, idle-only changes), ALC 10 ms/+3 dB, leveler 100 ms/+15 dB, 64-sample block-linear input peak guard (0.85 target, 350 ms release), linear 257-tap 192 kHz→39.0625 kHz anti-alias conversion, and current native-Artemis 5.12 ms deadline resynchronization that prevents late catch-up packet bursts. The anti-alias stage is mandatory. Artemis's native SunSDR path has no adaptive PA-feedback PureSignal loop, so Aether does not claim cancellation of PA-generated IMD. |
 | Live TX panafall | Done offline / live visual recheck required | During MOX/TUNE, Aether analyzes the exact post-DSP, post-resampler 39.0625 ksample/s IQ sent to the radio and maps it into the existing RF viewport at its true occupied bandwidth, matching Artemis's `TxSpectrumSource` behavior. The analyzer applies the load-bearing Q-first wire transformation (`Q+jI`) so DIGU renders above and DIGL below the carrier, and uses Artemis's fixed -75 dB display offset/-145 dB floor rather than exposing DSP numerical residue as a broad filled roof on the RX dBm scale. TUNE retains the wanted DC carrier; late RX datagrams cannot overwrite the TX display. RX spectrum/waterfall resumes automatically after the serialized unkey/restore boundary. `sunsdr_backend_test` covers TUNE plus every advertised modulated mode and remains loopback-only. |
-| Native 2 m RX/TX | Implemented offline / physical certification required | The 2 m band is declared to the UI. HF↔VHF RX transitions use old Artemis's exact `0x1e/0x15/0x22/0x18/0x20/0x18` front-end sequence, NFM RX CONFIG, 92.5 kHz RX offset, and ANT1→rear A1 / ANT2→ADC-DAC mapping. Serialized VHF TX skips antenna re-emission and HF entry drive, primes the VHF setpoint, applies the post-MOX −1 kHz `0x09`, VHF 1/0.634 IQ calibration with a smooth unity backstop, and exact unkey/RX restoration. Fake-radio tests cover the full ordering and cannot contact hardware. No physical 2 m RF test has been performed. |
+| Native 2 m RX/TX | Implemented / on-air verified 2026-12-10 (repeater access, APRS via W4TTU-10) | The 2 m band is declared to the UI. HF↔VHF RX transitions use old Artemis's exact `0x1e/0x15/0x22/0x18/0x20/0x18` front-end sequence, NFM RX CONFIG, 92.5 kHz RX offset, and ANT1→rear A1 / ANT2→ADC-DAC mapping. Serialized VHF TX skips antenna re-emission and HF entry drive, primes the VHF setpoint, applies the post-MOX −1 kHz `0x09`, VHF 1/0.634 IQ calibration with a smooth unity backstop, and exact unkey/RX restoration. Fake-radio tests cover the full ordering and cannot contact hardware. 2026-12-10 live: 147.300 repeater opened with +600 kHz / 146.2 Hz CTCSS, and 144.390 APRS packets reached APRS-IS (see the 2026-12-11 section). |
 | 312.5 ksample/s IQ | Done | `SunSdrStream.*`; validation, sequence, and decode tests. |
 | Packet capture | Not used in this codebase | SunSDR protocol knowledge is ported from ArtemisSDR, which was developed from captured network traffic. |
 

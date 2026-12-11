@@ -167,9 +167,110 @@ static void testStationListDedupe()
     CHECK(s2 && s2->hasPosition, "status did not clobber the position");
 }
 
+// IGate replies arrive as third-party traffic. These are the exact frames
+// heard on 144.390 on 2026-12-10 in answer to K0KOZ-7's WXBOT request.
+static void testThirdPartyAckAndReply()
+{
+    AprsMessenger messenger;
+    messenger.setMyAddress(*Address::parse(QStringLiteral("K0KOZ-7")));
+    QVector<QByteArray> sentFrames;
+    QObject::connect(&messenger, &AprsMessenger::transmitFrame,
+                     [&sentFrames](const QByteArray& raw) { sentFrames.append(raw); });
+    CHECK(messenger.sendMessage(QStringLiteral("WXBOT"), QStringLiteral("FM19hb")),
+          "WXBOT request sent");
+    const QString msgNo = messenger.messages().first().msgNo;
+
+    const auto viaIgate = [](const QString& igate, const QByteArray& info) {
+        QVector<Address> path{*Address::parse(QStringLiteral("KV3B-1"))};
+        path.first().hasBeenRepeated = true;
+        const Frame f = Frame::makeUI(*Address::parse(QStringLiteral("APDW18")),
+                                      *Address::parse(igate), path, info);
+        return aprs::parseFrame(f).value_or(aprs::Packet{});
+    };
+
+    const aprs::Packet ack = viaIgate(QStringLiteral("N3TOS-10"),
+        QStringLiteral("}WXBOT>APRS,TCPIP,N3TOS-10*::K0KOZ-7 :ack%1").arg(msgNo).toLatin1());
+    CHECK(ack.type == aprs::PacketType::MessageAck, "third-party ack unwraps to an ack");
+    CHECK(ack.source == QStringLiteral("WXBOT"), "inner source is WXBOT, not the IGate");
+    CHECK(ack.addressee == QStringLiteral("K0KOZ-7"), "inner addressee");
+    messenger.onPacket(ack);
+    CHECK(messenger.messages().first().state == AprsMessenger::State::Acked,
+          "third-party ack stops the retries");
+
+    const aprs::Packet reply = viaIgate(QStringLiteral("KD3SU-10"),
+        QByteArrayLiteral("}WXBOT>APRS,TCPIP,KD3SU-10*::K0KOZ-7 :% Low 37"));
+    CHECK(reply.type == aprs::PacketType::Message && reply.messageText.contains("Low 37"),
+          "third-party reply text reaches the messenger");
+    const int before = messenger.messages().size();
+    messenger.onPacket(reply);
+    CHECK(messenger.messages().size() == before + 1, "reply stored as a received message");
+
+    // An IGate echoing our own message back as third-party (exact frame from
+    // 2026-12-11, KD3BWF-2) proves it reached APRS-IS: stop retrying.
+    CHECK(messenger.sendMessage(QStringLiteral("SMSGTE"), QStringLiteral("@5555550100 test")),
+          "SMSGTE message sent");
+    const QString smsNo = messenger.messages().last().msgNo;
+    const aprs::Packet echo = viaIgate(QStringLiteral("KD3BWF-2"),
+        QStringLiteral("}K0KOZ-7>APZATH,TCPIP,KD3BWF-2*::SMSGTE :@5555550100 test{%1")
+            .arg(smsNo).toLatin1());
+    CHECK(echo.viaThirdParty && echo.source == QStringLiteral("K0KOZ-7"),
+          "IGate echo unwraps to our own message");
+    messenger.onPacket(echo);
+    CHECK(messenger.messages().last().state == AprsMessenger::State::Acked,
+          "IGate echo of our message stops the retries");
+
+    // A plain digipeated copy of our own message is not proof of delivery.
+    CHECK(messenger.sendMessage(QStringLiteral("SMSGTE"), QStringLiteral("again")),
+          "second SMSGTE message sent");
+    messenger.onPacket(parseInfo(QStringLiteral("K0KOZ-7"),
+        QStringLiteral(":SMSGTE   :again{%1").arg(messenger.messages().last().msgNo).toLatin1()));
+    CHECK(messenger.messages().last().state == AprsMessenger::State::Sent,
+          "digipeated own copy does not stop the retries");
+
+    CHECK(viaIgate(QStringLiteral("X1X"), QByteArrayLiteral("}}}}}}}}")).type
+              == aprs::PacketType::Other,
+          "malformed nested third-party is harmless");
+}
+
+// 2026-12-10, message 8: WXBOT's ack never reached the radio but its forecast
+// did, so the request kept retrying ("Duplicate message ID" on aprs.fi) and
+// ended Failed. A reply from the counterpart must count as delivery.
+static void testReplyCountsAsDelivery()
+{
+    AprsMessenger messenger;
+    messenger.setMyAddress(*Address::parse(QStringLiteral("K0KOZ-7")));
+    CHECK(messenger.sendMessage(QStringLiteral("WXBOT"), QStringLiteral("FM19hb")),
+          "WXBOT request sent");
+    CHECK(messenger.sendMessage(QStringLiteral("W1AW"), QStringLiteral("hi")),
+          "message to another station sent");
+
+    messenger.onPacket(parseInfo(QStringLiteral("WXBOT"),
+        QByteArrayLiteral(":K0KOZ-7  :2 Miles N Sugarland Run VA. Tonight,Chance Rain")));
+    const auto msgs = messenger.messages();
+    CHECK(msgs.size() == 3, "reply stored");
+    CHECK(msgs.at(0).state == AprsMessenger::State::Acked,
+          "reply from WXBOT closes the WXBOT request");
+    CHECK(msgs.at(1).state == AprsMessenger::State::Sent,
+          "message to another station keeps waiting for its own ack");
+}
+
+static void testCancelPendingStopsRetries()
+{
+    AprsMessenger messenger;
+    messenger.setMyAddress(*Address::parse(QStringLiteral("K0KOZ-7")));
+    CHECK(messenger.sendMessage(QStringLiteral("SMSGTE"), QStringLiteral("test")),
+          "SMSGTE message sent");
+    messenger.cancelPending(QStringLiteral("modem turned off"));
+    CHECK(messenger.messages().first().state == AprsMessenger::State::Failed,
+          "turning the modem off stops the retries");
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
+    testCancelPendingStopsRetries();
+    testReplyCountsAsDelivery();
+    testThirdPartyAckAndReply();
     testOutgoingAckFlow();
     testIncomingAutoAckAndDedupe();
     testStationListDedupe();

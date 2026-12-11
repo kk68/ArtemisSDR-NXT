@@ -93,6 +93,11 @@ bool SunSdrTxDsp::setCfirEnabled(bool enabled) noexcept
     return m_channel && !m_sessionActive && m_channel->setTxCfirEnabled(enabled);
 }
 
+bool SunSdrTxDsp::setCtcss(bool enabled, double toneHz) noexcept
+{
+    return m_channel && m_channel->setTxCtcss(enabled, toneHz);
+}
+
 bool SunSdrTxDsp::setProcessor(bool enabled, double gainDb) noexcept
 {
     return m_channel && m_channel->setTxCompressor(enabled, gainDb);

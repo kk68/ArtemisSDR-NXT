@@ -250,7 +250,9 @@ bool SunSdrTxSessionController::rollback(const TxSessionPlan& plan) noexcept
         success = submit(encodeMox(false), "MOX release") && success;
         m_moxAsserted = false;
         if (plan.isVhf) {
-            success = submit(encodeTxFrequency(plan.displayedCarrierHz),
+            success = submit(encodeTxFrequency(plan.vhfCarrierRestoreHz > 0.0
+                                                   ? plan.vhfCarrierRestoreHz
+                                                   : plan.displayedCarrierHz),
                              "2 m carrier restore") && success;
         }
         success = submit(encodeConfigBlock(true, plan.rxConfigProfile),

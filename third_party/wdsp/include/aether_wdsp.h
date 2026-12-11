@@ -243,6 +243,7 @@ void SetTXABandpassFreqs(int channel, double lowHz, double highHz);
 void SetTXAAMCarrierLevel(int channel, double carrierLevel);
 void SetTXAFMDeviation(int channel, double deviationHz);
 void SetTXACTCSSRun(int channel, int run);
+void SetTXACTCSSFreq(int channel, double freq);
 void SetTXACFIRRun(int channel, int run);
 void SetTXAEQRun(int channel, int run);
 void SetTXACFCOMPRun(int channel, int run);
