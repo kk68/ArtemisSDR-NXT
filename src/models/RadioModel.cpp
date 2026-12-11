@@ -1588,6 +1588,10 @@ void RadioModel::setupBackend(const QString& family)
                     m_backend->setSliceFmRepeaterOffset(s->sliceId(), hz);
                 }
             });
+            connect(s, &SliceModel::lockCommandIssued, this,
+                    [this, s](bool locked) {
+                if (m_backend) m_backend->setSliceLocked(s->sliceId(), locked);
+            });
             connect(s, &SliceModel::fmRepeaterRecallCommandIssued, this,
                     [this, s](const QString& direction, double offsetHz,
                               const QString& toneMode, double toneHz) {
@@ -2363,6 +2367,14 @@ RadioModel::RadioModel(QObject* parent)
     connect(&m_transmitModel, &TransmitModel::voxCommandIssued, this,
             [this](bool on, int level, int delayMs) {
         if (m_backend) m_backend->setVox(on, level, delayMs);
+    });
+    connect(&m_transmitModel, &TransmitModel::amCarrierCommandIssued, this,
+            [this](int level) {
+        if (m_backend) m_backend->setAmCarrierLevel(level);
+    });
+    connect(&m_transmitModel, &TransmitModel::micAccCommandIssued, this,
+            [this](bool on) {
+        if (m_backend) m_backend->setMicAcc(on);
     });
     connect(&m_transmitModel, &TransmitModel::monitorCommandIssued, this,
             [this](bool on, int level) {

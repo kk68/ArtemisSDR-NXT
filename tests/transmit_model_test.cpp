@@ -466,6 +466,28 @@ int main(int argc, char** argv)
         ok &= expect(again.profileList() == host.profileList() && again.hostProfileStore() == saved,
                      "host profiles: the store round-trips through its JSON document");
 
+        // K0KOZ 2026-12-11: PROC switched off while a profile saved with PROC
+        // on is active must still be off after a restart.
+        {
+            TransmitModel op;
+            op.setHostProfilesEnabled(true);
+            QJsonObject store;
+            QObject::connect(&op, &TransmitModel::hostProfileStoreChanged,
+                             [&](const QJsonObject& doc) { store = doc; });
+            op.loadHostProfileStore(TransmitModel::defaultHostProfileStore());
+            op.loadProfile("DX");                 // DX has PROC on
+            op.setSpeechProcessorEnable(false);   // operator turns it off
+            op.setMicLevel(31);
+            TransmitModel restarted;
+            restarted.setHostProfilesEnabled(true);
+            restarted.loadHostProfileStore(store);
+            ok &= expect(restarted.activeProfile() == "DX"
+                             && !restarted.speechProcessorEnable()
+                             && restarted.micLevel() == 31
+                             && restarted.hostProfileModified(),
+                         "host profiles: the operator's last values survive a restart, not the profile's");
+        }
+
         // Keyed: nothing is re-asserted until unkey.
         host.loadProfile("DX");
         filters.clear();

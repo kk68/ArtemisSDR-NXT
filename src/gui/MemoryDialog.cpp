@@ -32,6 +32,8 @@
 #include <QPointer>
 #include <QShortcut>
 #include <QSaveFile>
+#include <QInputDialog>
+#include <QHash>
 #include <QSharedPointer>
 #include <QTimer>
 #include <QCloseEvent>
@@ -912,16 +914,23 @@ void MemoryDialog::onExport()
         return;
     }
 
+    static const QString kSmartSdrFilter = QStringLiteral("SmartSDR memory CSV (*.csv)");
+    static const QString kChirpFilter =
+        QStringLiteral("CHIRP CSV, for programming a handheld (*.csv)");
+    QString chosenFilter = kSmartSdrFilter;
     const QString path = QFileDialog::getSaveFileName(
         this,
         "Export Memories",
         defaultExportFilePath(),
-        "CSV Files (*.csv)");
+        kSmartSdrFilter + QStringLiteral(";;") + kChirpFilter,
+        &chosenFilter);
     if (!self || !modelGuard || self->m_model != modelGuard.data() || path.isEmpty()) {
         return;
     }
 
-    const QByteArray csv = MemoryCsvCompat::serialize(records);
+    const bool chirp = chosenFilter == kChirpFilter;
+    const QByteArray csv = chirp ? MemoryCsvCompat::serializeChirp(records)
+                                 : MemoryCsvCompat::serialize(records);
     const MemoryCsvParseResult validation = MemoryCsvCompat::parse(csv);
     if (!validation.ok()) {
         showMemoryMessage(this, QMessageBox::Warning, "Export Memories",
@@ -996,6 +1005,48 @@ void MemoryDialog::onImport()
     state->issues = parsed.errors;
     state->fileName = QFileInfo(path).fileName();
     state->format = parsed.format;
+
+    // RepeaterBook (ported from ArtemisSDR): offer a group name, defaulting to
+    // the state most rows are in, and skip repeaters already in memory (same
+    // frequency and tone) so re-importing an updated export adds only new ones.
+    if (parsed.format == MemoryCsvFormat::RepeaterBook && !state->records.isEmpty()) {
+        QHash<QString, int> stateCounts;
+        for (const MemoryCsvRecord& r : std::as_const(state->records))
+            ++stateCounts[r.memory.group];
+        QString defaultGroup;
+        int best = -1;
+        for (auto it = stateCounts.cbegin(); it != stateCounts.cend(); ++it) {
+            if (it.value() > best) { best = it.value(); defaultGroup = it.key(); }
+        }
+        bool ok = false;
+        const QString group = QInputDialog::getText(
+            this, "Import RepeaterBook",
+            QString("%1 FM repeaters found. Group to file them under:")
+                .arg(state->records.size()),
+            QLineEdit::Normal, defaultGroup, &ok).trimmed();
+        if (!self || !ok)
+            return;
+        QList<MemoryCsvRecord> kept;
+        const auto existing = m_model->memories();
+        for (MemoryCsvRecord r : std::as_const(state->records)) {
+            if (!group.isEmpty())
+                r.memory.group = MemoryFields::sanitizeText(group);
+            bool duplicate = false;
+            for (const MemoryEntry& m : existing) {
+                if (std::abs(m.freq - r.memory.freq) < 0.0005
+                    && std::abs(m.toneValue - r.memory.toneValue) < 0.05) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate)
+                state->issues << QString("%1: skipped, already in memory.")
+                                     .arg(describeImportedMemory(r.memory));
+            else
+                kept << r;
+        }
+        state->records = kept;
+    }
 
     const QPointer<MemoryDialog> dialogGuard(this);
     auto showSummary = [dialogGuard, state]() {

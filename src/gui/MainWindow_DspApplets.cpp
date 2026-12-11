@@ -739,6 +739,13 @@ void MainWindow::applySpeechProcessorToClientComp(bool operatorIntent)
     if (operatorIntent)
         m_hostVoiceChainOwned = true;
 
+    // PERSIST WHAT THE OPERATOR SET. PROC and NOR/DX/DX+ change the shared
+    // compressor directly; without a save, a restart reloaded whatever the
+    // strip last wrote (ClientCompTxEnabled and the preset), so PROC came back
+    // in the wrong state (K0KOZ, SunSDR, 2026-12-11).
+    if (operatorIntent)
+        m_audio->saveClientCompSettings();
+
     // The strip's own compressor tile reads its checked state from the engine,
     // so it has to be told the object underneath it changed.
     if (m_appletPanel && m_appletPanel->clientCompTxApplet())

@@ -682,6 +682,7 @@ RadioCapabilities SunSdrBackend::capabilities() const
     c.hasHostAutoNotch = true;
     c.hasHostNoiseReduction = true;
     c.hasHostNoiseBlanker = true;
+    c.hasFmFilterWidths = true;
     c.hasHostAutoAttenuation = true;
     c.hasHostTxDriveCalibration = true;
     c.txDriveCalibrationNamespace = QStringLiteral("sunsdr");
@@ -771,6 +772,12 @@ void SunSdrBackend::applyRestoredState(const RestoredRadioState& state)
     m_txProcessorLevel = 0;
     m_txMonitorEnabled = false;
     m_txProcessorEnabled = false;
+    m_voxEnable = false;
+    m_voxLevel = 50;
+    m_voxDelay = 50;
+    m_amCarrierLevel = 50;
+    m_micAcc = false;
+    m_sliceLocked = {};
     applyTxMonitor();
     m_txAntenna = QStringLiteral("A2");
     m_externalPaEnabled = false;
@@ -987,6 +994,10 @@ void SunSdrBackend::applyRestoredState(const RestoredRadioState& state)
     m_noiseStagesAfterAgc = rxDsp.value(QStringLiteral("noiseStagesAfterAgc")).toBool(false);
     applyNoiseStagePreferences();
     restoreNotches(rxDsp.value(QStringLiteral("notches")).toArray());
+    const QJsonArray locks = state.extension.value(QStringLiteral("sliceLock")).toArray();
+    for (int sliceId = 0; sliceId < std::min(4, static_cast<int>(locks.size())); ++sliceId) {
+        m_sliceLocked[static_cast<std::size_t>(sliceId)] = locks[sliceId].toBool(false);
+    }
     const QJsonObject repeaters = state.extension.value(QStringLiteral("fmRepeater")).toObject();
     if (repeaters.size() <= 500) {
         for (auto it = repeaters.begin(); it != repeaters.end(); ++it) {
@@ -1053,6 +1064,8 @@ RestoredRadioState SunSdrBackend::currentOperatingState() const
         {QStringLiteral("noiseStagesAfterAgc"), m_noiseStagesAfterAgc},
         {QStringLiteral("notches"), notchesJson()}});
     state.extension.insert(QStringLiteral("fmRepeater"), m_repeaterMemory);
+    state.extension.insert(QStringLiteral("sliceLock"), QJsonArray{
+        m_sliceLocked[0], m_sliceLocked[1], m_sliceLocked[2], m_sliceLocked[3]});
     state.extension.insert(QStringLiteral("rfGain"),
         QJsonObject{{QStringLiteral("frontEndState"), 3 - m_autoAtt.operatorLevel()},
                     {QStringLiteral("autoAttMode"), StepAttenuatorController::modeName(m_autoAtt.mode())},
@@ -2674,6 +2687,7 @@ void SunSdrBackend::fillRepeaterState(int sliceId, SliceDelta& d) const
         : r.direction == QLatin1String("down") ? -r.offsetHz / 1.0e6 : 0.0;
     d.fmToneMode = r.toneOn ? QStringLiteral("ctcss_tx") : QStringLiteral("off");
     d.fmToneValue = r.toneHz;
+    d.locked = m_sliceLocked[static_cast<std::size_t>(std::clamp(sliceId, 0, 3))];
 }
 
 void SunSdrBackend::applyTxCtcss()
@@ -2799,6 +2813,11 @@ void SunSdrBackend::tune(double hz)
         tx.monGainSb = m_txMonitorLevel;
         tx.speechProcEnable = m_txProcessorEnabled;
         tx.speechProcLevel = m_txProcessorLevel;
+        tx.voxEnable = m_voxEnable;
+        tx.voxLevel = m_voxLevel;
+        tx.voxDelay = m_voxDelay;
+        tx.amCarrierLevel = m_amCarrierLevel;
+        tx.micAcc = m_micAcc;
         emit transmitChanged(tx);
     }
     // The panafall retains the full native 312.5 kHz capture, while WDSP sees
@@ -4101,6 +4120,41 @@ void SunSdrBackend::applyTxMonitor() noexcept
     tap.setEnabled(m_txMonitorEnabled && m_txMonitorLevel > 0);
 }
 
+void SunSdrBackend::setVox(bool on, int level, int delayMs)
+{
+    const int lvl = qBound(0, level, 100);
+    const int dly = qBound(0, delayMs, 100);
+    if (m_voxEnable == on && m_voxLevel == lvl && m_voxDelay == dly) return;
+    m_voxEnable = on;
+    m_voxLevel = lvl;
+    m_voxDelay = dly;
+    emit operatingStateChanged();
+}
+
+void SunSdrBackend::setAmCarrierLevel(int level)
+{
+    const int lvl = qBound(0, level, 100);
+    if (m_amCarrierLevel == lvl) return;
+    m_amCarrierLevel = lvl;
+    emit operatingStateChanged();
+}
+
+void SunSdrBackend::setMicAcc(bool on)
+{
+    if (m_micAcc == on) return;
+    m_micAcc = on;
+    emit operatingStateChanged();
+}
+
+void SunSdrBackend::setSliceLocked(int sliceId, bool locked)
+{
+    if (sliceId < 0 || sliceId > 3) return;
+    bool& slot = m_sliceLocked[static_cast<std::size_t>(sliceId)];
+    if (slot == locked) return;
+    slot = locked;
+    emit operatingStateChanged();
+}
+
 void SunSdrBackend::setSpeechProcessor(bool on, int level)
 {
     m_txProcessorEnabled = on;
@@ -4409,6 +4463,11 @@ void SunSdrBackend::publishInitialState()
     transmit.speechProcLevel = m_txProcessorLevel;
     transmit.txFilterLow = m_txFilterLowHz;
     transmit.txFilterHigh = m_txFilterHighHz;
+    transmit.voxEnable = m_voxEnable;
+    transmit.voxLevel = m_voxLevel;
+    transmit.voxDelay = m_voxDelay;
+    transmit.amCarrierLevel = m_amCarrierLevel;
+    transmit.micAcc = m_micAcc;
     emit transmitChanged(transmit);
     SliceDelta slice;
     slice.panId = QString::fromLatin1(kPanId);
@@ -4590,6 +4649,12 @@ void SunSdrBackend::restoreTxBandState(const QString& key)
 
 void SunSdrBackend::restoreTxSetpoints(const QJsonObject& txSetpoints)
 {
+    const QJsonObject phone = txSetpoints.value(QStringLiteral("phone")).toObject();
+    m_voxEnable = phone.value(QStringLiteral("voxEnable")).toBool(false);
+    m_voxLevel = qBound(0, phone.value(QStringLiteral("voxLevel")).toInt(50), 100);
+    m_voxDelay = qBound(0, phone.value(QStringLiteral("voxDelay")).toInt(50), 100);
+    m_amCarrierLevel = qBound(0, phone.value(QStringLiteral("amCarrierLevel")).toInt(50), 100);
+    m_micAcc = phone.value(QStringLiteral("micAcc")).toBool(false);
     const QJsonObject bands = txSetpoints.value(QStringLiteral("bands")).toObject();
     for (auto it = bands.constBegin(); it != bands.constEnd(); ++it) {
         bool knownBand = it.key() == QLatin1String("GEN");
@@ -4659,7 +4724,14 @@ QJsonObject SunSdrBackend::captureTxSetpoints() const
     for (auto it = bands.constBegin(); it != bands.constEnd(); ++it) {
         serialized.insert(it.key(), it.value());
     }
-    return QJsonObject{{QStringLiteral("bands"), serialized}};
+    return QJsonObject{
+        {QStringLiteral("bands"), serialized},
+        {QStringLiteral("phone"), QJsonObject{
+            {QStringLiteral("voxEnable"), m_voxEnable},
+            {QStringLiteral("voxLevel"), m_voxLevel},
+            {QStringLiteral("voxDelay"), m_voxDelay},
+            {QStringLiteral("amCarrierLevel"), m_amCarrierLevel},
+            {QStringLiteral("micAcc"), m_micAcc}}}};
 }
 
 WdspChannel::Mode SunSdrBackend::dspMode(const QString& mode)

@@ -546,6 +546,9 @@ public:
     int wfPeakHoldDecayDbPerSec() const { return m_wfPeakHoldDecayDbPerSec; }
     bool wfPeakHoldFill() const        { return m_wfPeakHoldFill; }
     bool showGrid() const              { return m_showGrid; }
+    // "dBm/Hz | RBW n Hz" caption at the top right of the panadapter.
+    void setShowScaleInfo(bool on);
+    bool showScaleInfo() const         { return m_showScaleInfo; }
     int  freqGridSpacing() const       { return m_freqGridSpacingKhz; }
     int  freqScaleFontPt() const       { return m_freqScaleFontPt; }
     float fftLineWidth() const         { return m_fftLineWidth; }
@@ -1610,6 +1613,7 @@ private:
     QVector<qint64> m_panPeakHoldUntilMs;
     qint64 m_panPeakHoldLastUpdateMs{0};
     bool m_showGrid{true};          // false = hide grid lines
+    bool m_showScaleInfo{true};     // false = hide the units/RBW caption
     int  m_freqGridSpacingKhz{0};   // 0=Auto, or 1/2/5/10/25/50/100 kHz (#1390)
     int  m_freqScaleFontPt{8};      // freq-scale label size, 8..14 pt (#3501)
     QColor m_gridLineColor;

@@ -411,6 +411,8 @@ signals:
     // the set* / atu* methods only, never from applyStatus() — echoing a status
     // back at the radio as a command is how a control starts fighting itself.
     void voxCommandIssued(bool on, int level, int delayMs);
+    void amCarrierCommandIssued(int level);
+    void micAccCommandIssued(bool on);
     void monitorCommandIssued(bool on, int level);
     void rfPowerCommandIssued(int percent);
     void tunePowerCommandIssued(int percent);

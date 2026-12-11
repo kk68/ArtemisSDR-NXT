@@ -63,6 +63,7 @@ public:
                              int dssRowSpan = 100);
     void syncPeakLabelCount(int count);
     void setSpectrumComparisonAvailable(bool available);
+    void setShowScaleInfoChecked(bool on);
     // Update only the radio-owned pan processing controls from live status.
     // Signal blockers keep status echoes from generating commands back to the
     // radio.
@@ -211,6 +212,7 @@ signals:
     void wfPeakHoldDecayChanged(int dbPerSec);
     void wfPeakHoldFillChanged(bool fill);
     void showGridChanged(bool on);
+    void showScaleInfoChanged(bool on);
     void freqGridSpacingChanged(int khz);
     void freqScaleFontPtChanged(int pt);
     void fftLineWidthChanged(float width);
@@ -427,6 +429,7 @@ private:
     QSlider*     m_peakLabelSlider{nullptr};
     QLabel*      m_peakLabelLabel{nullptr};
     QPushButton* m_showGridBtn{nullptr};
+    QPushButton* m_showScaleInfoBtn{nullptr};
     QSlider*     m_lineWidthSlider{nullptr};
     QLabel*      m_lineWidthLabel{nullptr};
     QPushButton* m_weightedAvgBtn{nullptr};

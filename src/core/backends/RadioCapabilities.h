@@ -167,6 +167,11 @@ struct RadioCapabilities {
     // non-Flex backend must NOT open the mic on connect. (#4449 review)
     bool hostModulates = false;
 
+    // FM / NFM receive width is the host DSP's passband and can be changed
+    // (SunSDR: WDSP NBP, up to +/-12 kHz; its 2 m FM is the use). Other
+    // radios keep the RX panel's FM filter buttons hidden.
+    bool hasFmFilterWidths = false;
+
     // The RADIO owns its display dBm scale and will echo back a range sent to
     // it. True for a Flex, whose `display pan set min_dbm=…` is a real command
     // the radio adopts and reports; false for a backend that decodes its scope

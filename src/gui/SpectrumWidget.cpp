@@ -2664,6 +2664,7 @@ void SpectrumWidget::loadSettings()
     m_wfPeakHoldFill = s.value(
         settingsKey("DisplayWfPeakHoldFill"), "True").toString() == "True";
     m_showGrid       = s.value(settingsKey("DisplayShowGrid"), "True").toString() == "True";
+    m_showScaleInfo  = s.value(settingsKey("DisplayShowScaleInfo"), "True").toString() == "True";
     m_freqGridSpacingKhz = s.value(settingsKey("DisplayFreqGridSpacing"), "0").toInt();
     m_freqScaleFontPt = std::clamp(
         s.value(settingsKey("DisplayFreqScaleFontPt"), "8").toInt(), 8, 14);
@@ -3468,6 +3469,14 @@ void SpectrumWidget::setFftHeatMapSettings(const QString& stops, const QJsonObje
     update();
 }
 
+void SpectrumWidget::setShowScaleInfo(bool on) {
+    m_showScaleInfo = on;
+    auto& s = AppSettings::instance();
+    s.setValue(settingsKey("DisplayShowScaleInfo"), on ? "True" : "False");
+    s.save();
+    markOverlayDirty();
+    update();
+}
 void SpectrumWidget::setShowGrid(bool on) {
     m_showGrid = on;
     auto& s = AppSettings::instance();
@@ -18787,7 +18796,8 @@ void SpectrumWidget::drawDbmScaleLabels(QPainter& p, const QRect& specRect,
     const QFontMetrics fm(f);
 
     const int labelTop = specRect.top() + DBM_ARROW_H + 4;
-    if (!m_transmitting && !m_kiwiSdrWaterfallActive && m_spectrumUnits == QLatin1String("dBm/Hz")) {
+    if (m_showScaleInfo && !m_transmitting && !m_kiwiSdrWaterfallActive
+        && m_spectrumUnits == QLatin1String("dBm/Hz")) {
         p.setPen(AetherSDR::ThemeManager::instance().color("color.text.secondary"));
         p.drawText(QRect(specRect.left(), labelTop, specRect.width() - DBM_STRIP_W - 5,
                          fm.height()), Qt::AlignRight,

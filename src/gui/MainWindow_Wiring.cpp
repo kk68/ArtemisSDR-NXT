@@ -4628,6 +4628,10 @@ void MainWindow::wirePanadapter(PanadapterApplet* applet)
     connect(menu, &SpectrumOverlayMenu::showGridChanged,
             sw, &SpectrumWidget::setShowGrid,
             Qt::UniqueConnection);
+    menu->setShowScaleInfoChecked(sw->showScaleInfo());
+    connect(menu, &SpectrumOverlayMenu::showScaleInfoChanged,
+            sw, &SpectrumWidget::setShowScaleInfo,
+            Qt::UniqueConnection);
     connect(menu, &SpectrumOverlayMenu::freqGridSpacingChanged,
             sw, &SpectrumWidget::setFreqGridSpacing,
             Qt::UniqueConnection);

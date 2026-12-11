@@ -522,6 +522,16 @@ public:
         Q_UNUSED(on); Q_UNUSED(level); Q_UNUSED(delayMs);
     }
 
+    // Phone-applet AM carrier level (0..100) and the mic +ACC switch, and the
+    // slice tuning lock. Operator intents; a Flex takes them as text, other
+    // radios may at least remember them. Default no-op.
+    virtual void setAmCarrierLevel(int level) { Q_UNUSED(level); }
+    virtual void setMicAcc(bool on) { Q_UNUSED(on); }
+    virtual void setSliceLocked(int sliceId, bool locked)
+    {
+        Q_UNUSED(sliceId); Q_UNUSED(locked);
+    }
+
     // The ANTENNA TUNER, and NOT setTune().
     //
     // These are two different things that both say "tune", and conflating them

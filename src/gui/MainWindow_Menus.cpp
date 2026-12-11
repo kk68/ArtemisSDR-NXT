@@ -322,6 +322,13 @@ void MainWindow::buildMenuBar()
     connect(memoryAction, &QAction::triggered, this, [this] {
         showMemoryDialog();
     });
+    // Repeaters live in the memory list (RepeaterBook / CHIRP import, CHIRP
+    // export); the quick list is in RX Controls when a SunSDR is in FM.
+    auto* repeatersAction = new QAction("Repeaters...", this);
+    repeatersAction->setMenuRole(QAction::NoRole);
+    connect(repeatersAction, &QAction::triggered, this, [this] {
+        showMemoryDialog();
+    });
     auto* netSchedulerAction = new QAction("Net Scheduler...", this);
     netSchedulerAction->setMenuRole(QAction::NoRole);
     connect(netSchedulerAction, &QAction::triggered, this, [this] {
@@ -1346,6 +1353,7 @@ void MainWindow::buildMenuBar()
     toolsMenu->addSeparator();
     toolsMenu->addAction(netSchedulerAction);
     toolsMenu->addAction(memoryAction);
+    toolsMenu->addAction(repeatersAction);
     toolsMenu->addAction(waveformsAct);
 
     toolsMenu->addSeparator();

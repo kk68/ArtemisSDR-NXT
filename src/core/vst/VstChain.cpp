@@ -338,7 +338,10 @@ EntryStatus VstChain::statusOf(const Slot& slot) const
     if (slot.runtime) {
         return slot.bypassed ? EntryStatus::Bypassed : EntryStatus::Ready;
     }
-    return slot.loading ? EntryStatus::Loading : EntryStatus::Off;
+    if (slot.loading) {
+        return EntryStatus::Loading;
+    }
+    return slot.bypassed ? EntryStatus::Bypassed : EntryStatus::Off;
 }
 
 QList<VstChain::Entry> VstChain::entries() const
@@ -428,7 +431,14 @@ void VstChain::setEntryBypassed(int index, bool bypassed)
     if (index < 0 || index >= static_cast<int>(m_slots.size())) {
         return;
     }
-    m_slots[static_cast<size_t>(index)].bypassed = bypassed;
+    Slot& slot = m_slots[static_cast<size_t>(index)];
+    slot.bypassed = bypassed;
+    // Bypassed entries are not loaded (see queueLoad); un-bypassing one
+    // loads it now.
+    if (!bypassed && slot.enabled && !slot.runtime && !slot.loading) {
+        slot.fault.clear();
+        queueLoad(slot);
+    }
     publishSnapshot();
     emit entryStatusChanged(index);
 }
@@ -440,7 +450,17 @@ bool VstChain::openEditor(int index, void* ownerHandle)
     }
     Slot& slot = m_slots[static_cast<size_t>(index)];
     if (!slot.runtime) {
-        return false;   // caller waits for Ready; loads never block the GUI
+        // A bypassed entry is not loaded until it is needed: load it now and
+        // open the editor when the load lands. Loads never block the GUI.
+        if (slot.enabled && slot.fault.isEmpty()) {
+            slot.editorPending = true;
+            slot.editorOwner = ownerHandle;
+            if (!slot.loading) {
+                queueLoad(slot, true);
+                emit entryStatusChanged(index);
+            }
+        }
+        return false;
     }
     const QString title = QStringLiteral("%1 — ArtemisSDR-NXT VST %2")
                               .arg(displayName(slot.info), m_scope.toUpper());
@@ -689,11 +709,19 @@ void VstChain::retireRuntime(std::shared_ptr<IVstRuntime> runtime, const QString
     runtime.reset();   // last owner (publishSnapshot() already unlinked the audio thread)
 }
 
-void VstChain::queueLoad(Slot& slot)
+void VstChain::queueLoad(Slot& slot, bool evenIfBypassed)
 {
     const int rate = static_cast<int>(m_sampleRate.load(std::memory_order_relaxed));
     if (rate <= 0 || !slot.enabled || slot.loading) {
         return;   // prepare() will pick it up once the rate is known
+    }
+    // A bypassed plug-in is not loaded until it is un-bypassed or its editor
+    // is opened. Loading a VST runs its DLL initialisation under the Windows
+    // loader lock, which some plug-ins hold for 20-40 s (Supertone Clear).
+    // Every other thread that loads a DLL or starts a thread waits for it:
+    // the GUI froze opening a file dialog, and MOX froze starting TX.
+    if (slot.bypassed && !evenIfBypassed) {
+        return;
     }
     slot.loading = true;
     slot.fault.clear();
@@ -783,6 +811,7 @@ void VstChain::onLoadFinished(quint64 id, int sampleRate,
     Slot& slot = m_slots[static_cast<size_t>(index)];
     slot.loading = false;
     if (!runtime) {
+        slot.editorPending = false;
         slot.fault = error;
         qCWarning(lcVst) << m_scope << "load failed:" << displayName(slot.info) << error;
         emit entryStatusChanged(index);
@@ -802,6 +831,10 @@ void VstChain::onLoadFinished(quint64 id, int sampleRate,
     slot.fault.clear();
     publishSnapshot();
     emit entryStatusChanged(index);
+    if (slot.editorPending) {
+        slot.editorPending = false;
+        openEditor(index, slot.editorOwner);
+    }
 }
 
 void VstChain::onProcessFault(quint64 id)

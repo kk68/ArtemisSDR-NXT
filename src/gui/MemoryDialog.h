@@ -24,6 +24,9 @@ class MemoryDialog : public PersistentDialog {
 public:
     explicit MemoryDialog(RadioModel* model, QWidget* parent = nullptr);
 
+    // Opens the import file picker, as the Import button does.
+    void startImport() { onImport(); }
+
 Q_SIGNALS:
     void memoryActivated(int memoryIndex);
 

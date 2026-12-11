@@ -1823,6 +1823,18 @@ MainWindow::MainWindow(QWidget* parent)
     // through the IRadioBackend seam (setSliceFrequency / setSliceMode), which is
     // rebuilt per backend swap by construction, and drive the audible mixer from
     // there. ANF/NB are wired per-swap in wireBackendSeam().
+    // Repeater list in RX Controls (SunSDR FM).
+    connect(m_appletPanel->rxApplet(), &RxApplet::repeaterMemoryActivated,
+            this, [this](int memoryIndex) { activateMemorySpot(memoryIndex); });
+    connect(m_appletPanel->rxApplet(), &RxApplet::repeaterManageRequested,
+            this, [this] { showMemoryDialog(); });
+    connect(m_appletPanel->rxApplet(), &RxApplet::repeaterImportRequested,
+            this, [this] {
+        showMemoryDialog();
+        if (m_memoryDialog)
+            QTimer::singleShot(0, m_memoryDialog.data(),
+                               [d = m_memoryDialog.data()] { d->startImport(); });
+    });
     connect(m_appletPanel->rxApplet(), &RxApplet::directEntryCommitted,
             this, [this](double mhz, const QString& source) {
         if (auto* s = activeSlice()) {

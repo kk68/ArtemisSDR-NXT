@@ -111,6 +111,11 @@ public:
     void setMicGain(int level) override;
     void setTxMonitor(bool on, int level) override;
     void setSpeechProcessor(bool on, int level) override;
+    // Remembered and restored; the SunSDR has no VOX or AM-carrier stage yet.
+    void setVox(bool on, int level, int delayMs) override;
+    void setAmCarrierLevel(int level) override;
+    void setMicAcc(bool on) override;
+    void setSliceLocked(int sliceId, bool locked) override;
     void submitTxAudio(const QByteArray& int16Stereo, int sampleRateHz,
                        bool clientLeveled) override;
     void invokeExtension(const QString& ns, const QString& verb,
@@ -512,6 +517,12 @@ private:
     int m_txMicGain = 50;
     int m_txMonitorLevel = 0;
     int m_txProcessorLevel = 0;
+    bool m_voxEnable = false;
+    int m_voxLevel = 50;
+    int m_voxDelay = 50;
+    int m_amCarrierLevel = 50;
+    bool m_micAcc = false;
+    std::array<bool, 4> m_sliceLocked{};
     struct RepeaterState {
         QString direction = QStringLiteral("simplex");  // simplex | up | down
         double offsetHz = 0.0;

@@ -7,6 +7,22 @@ Last updated: 2026-12-11. Upstream base:
 **Done** means implemented and covered by tests or documented live RX use.
 **Partial** means useful with a known gap. **Planned** means not product-enabled.
 
+## Repeater list in RX Controls; RepeaterBook import, CHIRP export (2026-12-11)
+
+Ported from ArtemisSDR. The memory list imports a RepeaterBook CSV export
+(auto-detected by its `Output Freq,Input Freq` header). The output frequency
+becomes RX, |input - output| the offset, `+`/`-` the shift, and the uplink
+tone the CTCSS. Digital-only rows, DCS rows and repeaters already in memory
+(same frequency and tone) are skipped and listed. The operator picks the
+group, which defaults to the state most rows are in. Export offers CHIRP CSV
+alongside SmartSDR. When a SunSDR slice is in FM, RX Controls shows a
+scrollable repeater list below ATT. The list searches by frequency, call,
+town and group. It shows the current band by default, with an All toggle. It
+highlights and scrolls to the repeater you're tuned to. One click recalls
+the memory. Recall tunes first, then applies the shift and tone. The SunSDR
+sets `m_frequencyHz` synchronously in `tune()`, so they are filed under the
+new frequency's `fmRepeater` key. Tools > Repeaters... opens the memory list.
+
 ## 2 m FM repeater offset, CTCSS and APRS TX (2026-12-11)
 
 **Repeater offset and CTCSS.** The FM applet's offset direction, offset and

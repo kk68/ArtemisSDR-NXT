@@ -4,6 +4,7 @@
 
 #include "gui/FilterStepMath.h"
 #include "FilterPassbandWidget.h"
+#include "RepeaterListPanel.h"
 #include "VoiceModeGate.h"   // isCwMode() — one CW-mode list, not thirteen
 #include "FrequencyEntryParser.h"
 #include "GuardedSlider.h"
@@ -268,7 +269,8 @@ static const ModeSettings& modeSettingsFor(const QString& mode)
         {250, 300, 350, 400, 500, 1000},
         {1, 5, 10, 20, 100, 250, 500, 1000}
     };
-    // FM / NFM / DFM — no filter presets
+    // FM / NFM / DFM — no filter presets on a Flex (radio-fixed width). Radios
+    // with host-DSP FM (hasFmFilterWidths) use kFmFilterWidths below.
     static const ModeSettings fmSettings{
         {},
         {50, 250, 500, 2500, 3000, 5000, 10000, 12500}
@@ -1145,6 +1147,17 @@ void RxApplet::buildUI()
         });
     }
 
+    // Repeater list (SunSDR FM only) fills the space below ATT.
+    m_repeaterPanel = new AetherSDR::RepeaterListPanel;
+    m_repeaterPanel->setVisible(false);
+    connect(m_repeaterPanel, &AetherSDR::RepeaterListPanel::memoryActivated,
+            this, &RxApplet::repeaterMemoryActivated);
+    connect(m_repeaterPanel, &AetherSDR::RepeaterListPanel::manageRequested,
+            this, &RxApplet::repeaterManageRequested);
+    connect(m_repeaterPanel, &AetherSDR::RepeaterListPanel::importRequested,
+            this, &RxApplet::repeaterImportRequested);
+    rightCol->addWidget(m_repeaterPanel, 100);
+
     rightCol->addStretch(1);
 
     // RIT (wrapped in container for FM hide)
@@ -1915,6 +1928,21 @@ void RxApplet::setSlice(SliceModel* slice)
     updateSunAttControl();
 }
 
+void RxApplet::refreshRepeaterPanel()
+{
+    if (!m_repeaterPanel || !m_radioModel)
+        return;
+    // A RepeaterBook import fires one memoryChanged per row; coalesce.
+    if (m_repeaterRefreshPending)
+        return;
+    m_repeaterRefreshPending = true;
+    QTimer::singleShot(150, this, [this] {
+        m_repeaterRefreshPending = false;
+        if (m_repeaterPanel && m_radioModel)
+            m_repeaterPanel->setMemories(m_radioModel->memories());
+    });
+}
+
 void RxApplet::updateSunAttControl()
 {
     const bool sun = m_radioModel && m_slice
@@ -1984,6 +2012,8 @@ void RxApplet::setRadioModel(RadioModel* radioModel)
                    this, nullptr);
         disconnect(m_radioModel, &RadioModel::transmitFrequencyCheckChanged,
                    this, nullptr);
+        disconnect(m_radioModel, &RadioModel::memoryChanged, this, nullptr);
+        disconnect(m_radioModel, &RadioModel::memoryRemoved, this, nullptr);
     }
     m_radioModel = radioModel;
     if (m_radioModel) {
@@ -2008,7 +2038,13 @@ void RxApplet::setRadioModel(RadioModel* radioModel)
         connect(m_radioModel, &RadioModel::capabilitiesChanged, this,
                 [this](bool, const RadioCapabilities&) {
             configureRepeaterReverseControl();
+            // FM filter buttons depend on the radio (hasFmFilterWidths).
+            if (m_slice) updateModeSettings(m_slice->mode());
         });
+        connect(m_radioModel, &RadioModel::memoryChanged, this,
+                [this](int) { refreshRepeaterPanel(); });
+        connect(m_radioModel, &RadioModel::memoryRemoved, this,
+                [this](int) { refreshRepeaterPanel(); });
         connect(m_radioModel, &RadioModel::transmitFrequencyCheckChanged, this,
                 [this](bool on) {
             if (usesTransmitFrequencyCheck() && m_revBtn) {
@@ -2418,9 +2454,11 @@ void RxApplet::connectSlice(SliceModel* s)
 
     // Frequency display (XX.XXX.XXX format)
     updateFreqLabel();
-    connect(s, &SliceModel::frequencyChanged, this, [this](double) {
+    connect(s, &SliceModel::frequencyChanged, this, [this](double mhz) {
         updateFreqLabel();
+        if (m_repeaterPanel) m_repeaterPanel->setCurrentFrequency(mhz);
     });
+    if (m_repeaterPanel) m_repeaterPanel->setCurrentFrequency(s->frequency());
     // Blocked tune: cancel any in-flight direct-entry (widget-local side
     // effect), then let lockedFeedbackActiveChanged drive the LOCKED repaint
     // (single source of truth in SliceModel — see #2983).
@@ -2798,7 +2836,7 @@ void RxApplet::applyFilterPreset(int widthHz)
         lo = -widthHz / 2;
         hi =  widthHz / 2;
     } else if (mode == "AM" || mode == "SAM" || mode == "DSB"
-               || mode == "WFM") {
+               || mode == "WFM" || mode == "FM" || mode == "NFM" || mode == "DFM") {
         // Double-sideband: split width equally around carrier
         lo = -(widthHz / 2);
         hi =  (widthHz / 2);
@@ -2927,6 +2965,10 @@ void RxApplet::updateModeSettings(const QString& mode)
     const auto& settings = modeSettingsFor(mode);
 
     const bool isFM = (mode == "FM" || mode == "NFM" || mode == "DFM");
+    // 2 m / 70 cm FM: 12.5 kHz channels want ~8-11 kHz, 25 kHz channels ~16 kHz.
+    static const QVector<int> kFmFilterWidths{8000, 10000, 12000, 14000, 16000, 20000};
+    const bool fmFilters = isFM && m_radioModel
+        && m_radioModel->backendCapabilities().hasFmFilterWidths;
 
     // Load custom filter presets from AppSettings, fall back to defaults.
     // The compact RX panel shows up to three rows of three presets.
@@ -2961,7 +3003,7 @@ void RxApplet::updateModeSettings(const QString& mode)
         }
     }
     if (m_filterWidths.isEmpty()) {
-        m_filterWidths = settings.filterWidths;
+        m_filterWidths = fmFilters ? kFmFilterWidths : settings.filterWidths;
         m_filterCustomLo.fill(INT_MIN, m_filterWidths.size());
         m_filterCustomHi.fill(INT_MIN, m_filterWidths.size());
     }
@@ -2978,10 +3020,16 @@ void RxApplet::updateModeSettings(const QString& mode)
         }
     }
     rebuildFilterButtons();
-    m_filterContainer->setVisible(!m_filterWidths.isEmpty() && !isFM);
+    m_filterContainer->setVisible(!m_filterWidths.isEmpty() && (!isFM || fmFilters));
 
     // Show/hide FM vs SSB/CW controls
     m_fmContainer->setVisible(isFM);
+    if (m_repeaterPanel) {
+        const bool show = fmFilters;   // SunSDR FM only
+        if (show && !m_repeaterPanel->isVisible())
+            refreshRepeaterPanel();
+        m_repeaterPanel->setVisible(show);
+    }
     m_agcContainer->setVisible(!isFM);
     m_ritContainer->setVisible(!isFM);
     m_xitContainer->setVisible(!isFM);

@@ -202,6 +202,8 @@ private:
         bool                         enabled{true};
         bool                         bypassed{false};
         bool                         loading{false};
+        bool                         editorPending{false};   // open once loaded
+        void*                        editorOwner{nullptr};
         QString                      fault;
         std::shared_ptr<IVstRuntime> runtime;
         std::shared_ptr<Live>        live;
@@ -219,7 +221,7 @@ private:
     void publishSnapshot();
     void retireRuntime(std::shared_ptr<IVstRuntime> runtime, const QString& statePath);
     void reapRetired();
-    void queueLoad(Slot& slot);
+    void queueLoad(Slot& slot, bool evenIfBypassed = false);
     void reloadAll(bool rateChanged);
     void onLoadFinished(quint64 id, int sampleRate,
                         std::shared_ptr<IVstRuntime> runtime, const QString& error);

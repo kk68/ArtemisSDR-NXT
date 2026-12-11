@@ -1641,6 +1641,11 @@ void SpectrumOverlayMenu::buildDisplayPanel()
         makeToggle("Heat Map", m_heatMapBtn);
         makeToggle("Grid", m_showGridBtn, true);
         makeToggle("Wt Avg", m_weightedAvgBtn);
+        makeToggle("Units", m_showScaleInfoBtn, true);
+        m_showScaleInfoBtn->setObjectName("displayShowScaleInfoBtn");
+        m_showScaleInfoBtn->setToolTip(tr(
+            "Show the scale caption (dBm/Hz and resolution bandwidth) at the "
+            "top right of the panadapter."));
         m_heatMapBtn->setObjectName("displayHeatMapBtn");
         m_showGridBtn->setObjectName("displayShowGridBtn");
         m_weightedAvgBtn->setObjectName("displayWeightedAvgBtn");
@@ -1658,6 +1663,9 @@ void SpectrumOverlayMenu::buildDisplayPanel()
         });
         connect(m_showGridBtn, &QPushButton::toggled, this, [this](bool on) {
             emit showGridChanged(on);
+        });
+        connect(m_showScaleInfoBtn, &QPushButton::toggled, this, [this](bool on) {
+            emit showScaleInfoChanged(on);
         });
         connect(m_weightedAvgBtn, &QPushButton::toggled, this, [this](bool on) {
             emit fftWeightedAverageChanged(on);
@@ -2922,6 +2930,13 @@ void SpectrumOverlayMenu::clearKiwiWaterfallAutoButtonState()
 
     QSignalBlocker blocker(m_autoBlackBtn);
     m_autoBlackBtn->setChecked(false);
+}
+
+void SpectrumOverlayMenu::setShowScaleInfoChecked(bool on)
+{
+    if (!m_showScaleInfoBtn) { return; }
+    QSignalBlocker block(m_showScaleInfoBtn);
+    m_showScaleInfoBtn->setChecked(on);
 }
 
 void SpectrumOverlayMenu::setSpectrumComparisonAvailable(bool available)

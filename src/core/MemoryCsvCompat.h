@@ -23,6 +23,7 @@ enum class MemoryCsvFormat {
     Unknown,
     SmartSdr,
     Chirp,
+    RepeaterBook,   // repeaterbook.com CSV export (read only)
 };
 
 struct MemoryCsvParseResult {
@@ -37,6 +38,9 @@ class MemoryCsvCompat
 {
 public:
     static QByteArray serialize(const QList<MemoryCsvRecord>& records);
+
+    // Serialize as a CHIRP-next generic CSV, for programming a handheld.
+    static QByteArray serializeChirp(const QList<MemoryCsvRecord>& records);
 
     // Auto-detects the dialect from the header row: the native SmartSDR memory
     // CSV, or a CHIRP-next generic CSV export (first column "Location"). CHIRP

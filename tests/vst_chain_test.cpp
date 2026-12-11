@@ -262,6 +262,32 @@ void testMissingPlugin()
     report("latency ignores faulted entries", chain.latencySamples() == 0);
 }
 
+void testBypassedEntriesLoadLazily()
+{
+    // A bypassed plug-in must not be loaded at start-up: a VST's DLL init
+    // runs under the Windows loader lock and froze the whole app for 20-40 s.
+    FakeStats stats;
+    VstChain chain(QStringLiteral("rx"), makeFactory(&stats));
+    chain.prepare(48000.0);
+    QJsonObject alpha{{QStringLiteral("path"), QStringLiteral("C:/fake/alpha.vst3")},
+                      {QStringLiteral("format"), QStringLiteral("vst3")},
+                      {QStringLiteral("bypassed"), true}, {QStringLiteral("enabled"), true}};
+    QJsonObject beta{{QStringLiteral("path"), QStringLiteral("C:/fake/beta.vst3")},
+                     {QStringLiteral("format"), QStringLiteral("vst3")},
+                     {QStringLiteral("bypassed"), false}, {QStringLiteral("enabled"), true}};
+    chain.fromJson(QJsonObject{{QStringLiteral("enabled"), true},
+                               {QStringLiteral("entries"), QJsonArray{alpha, beta}}});
+    waitUntil([&] { return allSettled(chain); });
+    report("only the active entry is loaded at restore", stats.created.load() == 1);
+    report("unloaded bypassed entry reports Bypassed",
+           chain.entries().at(0).status == EntryStatus::Bypassed);
+
+    chain.setEntryBypassed(0, false);
+    waitUntil([&] { return chain.entries().at(0).status == EntryStatus::Ready; });
+    report("un-bypassing loads the entry", stats.created.load() == 2
+           && chain.entries().at(0).status == EntryStatus::Ready);
+}
+
 void testOrderAndBypass()
 {
     FakeStats stats;
@@ -1088,6 +1114,7 @@ int main(int argc, char** argv)
     testDryPaths();
     testMissingPlugin();
     testOrderAndBypass();
+    testBypassedEntriesLoadLazily();
     testFaultFailsOpen();
     testWetMixAndSanitise();
     testWetMixAlignsDryToWet();

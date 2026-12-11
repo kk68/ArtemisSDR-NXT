@@ -5,7 +5,7 @@
 #include <QTimer>
 
 class ScrollableLabel;
-namespace AetherSDR { class FilterPassbandWidget; }
+namespace AetherSDR { class FilterPassbandWidget; class RepeaterListPanel; }
 
 class QButtonGroup;
 class QHBoxLayout;
@@ -146,6 +146,11 @@ signals:
     // Emitted when the radio reports a squelch state change (for spectrum line).
     void squelchStateChanged(bool on, int level);
     void directEntryCommitted(double mhz, const QString& source);
+    // Repeater list (SunSDR FM): recall a memory, open the memory list,
+    // or import a RepeaterBook/CHIRP file.
+    void repeaterMemoryActivated(int memoryIndex);
+    void repeaterManageRequested();
+    void repeaterImportRequested();
     // Emitted when the user presses the Mute All button.
     // Logic lives in MainWindow::onMuteAllSlicesToggle() which has RADE context.
     void muteAllToggled();
@@ -294,6 +299,9 @@ private:
     // Containers for show/hide on mode change
     QWidget*     m_agcContainer{nullptr};
     QWidget*     m_sunAttContainer{nullptr};
+    AetherSDR::RepeaterListPanel* m_repeaterPanel{nullptr};
+    void refreshRepeaterPanel();
+    bool m_repeaterRefreshPending{false};
     QWidget*     m_ritContainer{nullptr};
     QWidget*     m_xitContainer{nullptr};
 

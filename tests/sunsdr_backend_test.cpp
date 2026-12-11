@@ -247,6 +247,29 @@ int main(int argc, char** argv)
               && !tx40.contains(QStringLiteral("tuning"))
               && !tx40.contains(QStringLiteral("transmitting")),
               "never persists active MOX or TUNE state");
+        // Phone applet (VOX, delay, AM carrier, +ACC) and the slice lock:
+        // the SunSDR has no stage for them, but they must still come back.
+        restoredBackend.setVox(true, 37, 64);
+        restoredBackend.setAmCarrierLevel(23);
+        restoredBackend.setMicAcc(true);
+        restoredBackend.setSliceLocked(0, true);
+        {
+            const RestoredRadioState saved = restoredBackend.currentOperatingState();
+            SunSdrBackend reloaded;
+            reloaded.applyRestoredState(saved);
+            const RestoredRadioState again = reloaded.currentOperatingState();
+            const QJsonObject phone = again.extension.value(QStringLiteral("txSetpoints"))
+                .toObject().value(QStringLiteral("phone")).toObject();
+            check(phone.value(QStringLiteral("voxEnable")).toBool()
+                  && phone.value(QStringLiteral("voxLevel")).toInt() == 37
+                  && phone.value(QStringLiteral("voxDelay")).toInt() == 64
+                  && phone.value(QStringLiteral("amCarrierLevel")).toInt() == 23
+                  && phone.value(QStringLiteral("micAcc")).toBool(),
+                  "VOX, VOX delay, AM carrier and +ACC survive a save and restore");
+            check(again.extension.value(QStringLiteral("sliceLock")).toArray()
+                      .at(0).toBool(),
+                  "slice lock survives a save and restore");
+        }
         restoredBackend.setTunePower(9);
         const QJsonObject tuneOnly = restoredBackend.currentOperatingState()
             .extension.value(QStringLiteral("txSetpoints")).toObject()

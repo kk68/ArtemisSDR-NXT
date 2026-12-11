@@ -59,6 +59,7 @@ constexpr ExtKeyGate kExtGates[] = {
     {"multiRx", Domain::Tuning},                 // ANAN receiver topology and per-slice state
     {kExtRx1AudioKey, Domain::Tuning},           // slice audio gain/pan/mute
     {"fmRepeater", Domain::Tuning},              // FM split + CTCSS per receive kHz
+    {"sliceLock", Domain::Tuning},               // per-slice tuning lock
     // Absolute AGC threshold in dBm (ANAN). The top-level agcThreshold is a
     // 0..100 operator scale that maps -140..-80 dBm and saturated at 100 for
     // every threshold above -80, so a manual -63 came back as -80 on every

@@ -178,6 +178,42 @@ void testSampleFixtureParses()
 }
 #endif
 
+void testRepeaterBookImport()
+{
+    const char* csv =
+        "Output Freq,Input Freq,Offset,Uplink Tone,Downlink Tone,Call,\"Location\",County,State,Modes,Digital Access\r\n"
+        "147.390000,147.99000,+,74.4,74.4,WA4FC,\"Petersburg\",(independent),Virginia,FM ,\r\n"
+        "146.700000,146.10000,-,CSQ,,W4XX,\"Reston\",Fairfax,Virginia,FM ,\r\n"
+        "145.110000,144.51000,-,D023,,W4DC,\"Nowhere\",Fairfax,Virginia,FM ,\r\n"
+        "145.230000,144.63000,-,,,W4DS,\"Dstar\",Fairfax,Virginia,DSTAR ,\r\n";
+    const MemoryCsvParseResult r = MemoryCsvCompat::parse(QByteArray(csv));
+    expect(r.format == MemoryCsvFormat::RepeaterBook, "RepeaterBook header detected");
+    if (!expect(r.records.size() == 2, "two analog FM rows import; DCS and D-STAR skipped"))
+        return;
+    const auto& a = r.records.at(0).memory;
+    expect(std::abs(a.freq - 147.39) < 1e-6, "RX is the output frequency");
+    expect(a.offsetDir == "up", "+ shift");
+    expect(std::abs(a.repeaterOffset - 0.6) < 1e-6, "offset 600 kHz");
+    expect(a.toneMode == "ctcss_tx" && std::abs(a.toneValue - 74.4) < 1e-6, "uplink tone 74.4");
+    expect(a.group == "Virginia", "group defaults to State");
+    expect(a.name.contains("WA4FC"), "name carries the callsign");
+    const auto& b = r.records.at(1).memory;
+    expect(b.offsetDir == "down" && b.toneMode == "off", "- shift, carrier squelch");
+    expect(r.errors.size() == 2, "the skipped rows are reported");
+
+    // CHIRP export round-trips back through the CHIRP importer.
+    const QByteArray chirp = MemoryCsvCompat::serializeChirp(r.records);
+    const MemoryCsvParseResult back = MemoryCsvCompat::parse(chirp);
+    expect(back.format == MemoryCsvFormat::Chirp, "CHIRP export is read back as CHIRP");
+    if (expect(back.records.size() == 2, "CHIRP export keeps both rows")) {
+        const auto& c = back.records.at(0).memory;
+        expect(std::abs(c.freq - 147.39) < 1e-6 && c.offsetDir == "up"
+                   && std::abs(c.repeaterOffset - 0.6) < 1e-6
+                   && c.toneMode == "ctcss_tx" && std::abs(c.toneValue - 74.4) < 1e-6,
+               "CHIRP round trip keeps frequency, shift, offset and tone");
+    }
+}
+
 void testUnknownHeaderRejected()
 {
     const char* csv = "Foo,Bar,Baz\r\n1,2,3\r\n";
@@ -198,6 +234,7 @@ int main()
 #endif
     testSmartSdrStillWorks();
     testUnknownHeaderRejected();
+    testRepeaterBookImport();
 
     if (g_failures == 0)
         std::cout << "memory_csv_compat_test: all assertions passed\n";

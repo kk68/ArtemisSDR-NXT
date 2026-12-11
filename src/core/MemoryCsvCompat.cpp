@@ -565,7 +565,136 @@ bool parseChirpRecord(const QStringList& fields,
     return true;
 }
 
+// RepeaterBook (repeaterbook.com CSV export), ported from ArtemisSDR's
+// RepeaterBookImport.cs. Header, columns matched by name:
+//   Output Freq, Input Freq, Offset, Uplink Tone, Downlink Tone, Call,
+//   Location, County, State, Modes, Digital Access
+//   Output Freq            -> freq (MHz)
+//   |Input - Output|       -> repeaterOffset (MHz)
+//   Offset "+"/"-"         -> offsetDir up/down (else from the sign; equal = simplex)
+//   Uplink Tone            -> ctcss_tx + toneValue; blank/"CSQ" -> off
+//   Call + Location        -> name;   State -> group
+//   Modes containing "FM"  -> NFM, 16 kHz filter, 5 kHz step, squelch on.
+// Digital-only rows (no FM) and DCS tones ("D023") are skipped with a note.
+bool looksLikeRepeaterBookHeader(const QStringList& fields)
+{
+    bool out = false, in = false;
+    for (const QString& f : fields) {
+        const QString t = f.trimmed();
+        out |= t.compare("Output Freq", Qt::CaseInsensitive) == 0;
+        in  |= t.compare("Input Freq", Qt::CaseInsensitive) == 0;
+    }
+    return out && in;
+}
+
+bool parseRepeaterBookRecord(const QStringList& fields,
+                             const QHash<QString, int>& cols,
+                             int lineNumber,
+                             MemoryCsvRecord& record,
+                             QString& error)
+{
+    const QString call = MemoryFields::sanitizeText(chirpField(fields, cols, "Call")).trimmed();
+    const QString location =
+        MemoryFields::sanitizeText(chirpField(fields, cols, "Location")).trimmed();
+    const QString label = QString("Line %1 (%2 %3)").arg(lineNumber).arg(
+        chirpField(fields, cols, "Output Freq"), call);
+
+    const QString modes = chirpField(fields, cols, "Modes").toUpper();
+    if (!modes.isEmpty()
+        && !modes.split(QRegularExpression("[\\s,/]+"), Qt::SkipEmptyParts)
+                .contains(QStringLiteral("FM"))) {
+        error = QString("%1: skipped, digital-only (%2).").arg(label, modes.trimmed());
+        return false;
+    }
+
+    MemoryEntry memory;
+    double outMhz = 0.0, inMhz = 0.0;
+    if (!parseDoubleField(chirpField(fields, cols, "Output Freq"), outMhz)
+        || !validateRange(outMhz, 1.0, 10000.0)) {
+        error = QString("%1: invalid output frequency.").arg(label);
+        return false;
+    }
+    memory.freq = outMhz;
+    if (!parseDoubleField(chirpField(fields, cols, "Input Freq"), inMhz) || inMhz <= 0.0) {
+        inMhz = outMhz;
+    }
+    const double offsetMhz = std::abs(inMhz - outMhz);
+    const QString dir = chirpField(fields, cols, "Offset").trimmed();
+    if (offsetMhz < 1e-6) {
+        memory.offsetDir = QStringLiteral("simplex");
+    } else if (dir == QLatin1String("+")) {
+        memory.offsetDir = QStringLiteral("up");
+    } else if (dir == QLatin1String("-")) {
+        memory.offsetDir = QStringLiteral("down");
+    } else {
+        memory.offsetDir = inMhz > outMhz ? QStringLiteral("up") : QStringLiteral("down");
+    }
+    memory.repeaterOffset = memory.offsetDir == QLatin1String("simplex")
+        ? 0.0 : std::min(offsetMhz, 100.0);
+
+    const QString tone = chirpField(fields, cols, "Uplink Tone").trimmed().toUpper();
+    if (tone.startsWith(QLatin1Char('D'))) {
+        error = QString("%1: skipped, uses DCS %2 (not supported).").arg(label, tone);
+        return false;
+    }
+    double toneHz = 0.0;
+    if (!tone.isEmpty() && tone != QLatin1String("CSQ")
+        && parseDoubleField(tone, toneHz) && validateRange(toneHz, 50.0, 300.0)) {
+        memory.toneMode = QStringLiteral("ctcss_tx");
+        memory.toneValue = toneHz;
+    } else {
+        memory.toneMode = QStringLiteral("off");
+    }
+
+    memory.name = location.isEmpty() ? call : QString("%1 %2").arg(call, location).trimmed();
+    memory.group = MemoryFields::sanitizeText(chirpField(fields, cols, "State")).trimmed();
+    if (memory.group.isEmpty()) {
+        memory.group = QStringLiteral("Repeaters");
+    }
+    memory.mode = QStringLiteral("NFM");
+    memory.step = 5000;
+    memory.rxFilterLow = -8000;
+    memory.rxFilterHigh = 8000;
+    memory.squelch = true;
+    memory.squelchLevel = 20;
+    record.memory = memory;
+    return true;
+}
+
 } // namespace
+
+QByteArray MemoryCsvCompat::serializeChirp(const QList<MemoryCsvRecord>& records)
+{
+    static const QStringList kChirpHeader{
+        "Location", "Name", "Frequency", "Duplex", "Offset", "Tone", "rToneFreq",
+        "cToneFreq", "DtcsCode", "DtcsPolarity", "Mode", "TStep", "Skip", "Comment"};
+    QStringList lines{kChirpHeader.join(',')};
+    int location = 0;
+    for (const MemoryCsvRecord& record : records) {
+        const MemoryEntry& m = record.memory;
+        const bool up = m.offsetDir == QLatin1String("up");
+        const bool down = m.offsetDir == QLatin1String("down");
+        const bool tone = m.toneMode == QLatin1String("ctcss_tx") && m.toneValue > 0.0;
+        const QString toneText = QString::number(tone ? m.toneValue : 88.5, 'f', 1);
+        QString mode = m.mode.toUpper();
+        if (mode == QLatin1String("DIGU") || mode == QLatin1String("DIGL")) mode = "USB";
+        const QStringList f{
+            QString::number(location++),
+            m.name.left(16),
+            QString::number(m.freq, 'f', 6),
+            up ? "+" : down ? "-" : "",
+            QString::number((up || down) ? std::abs(m.repeaterOffset) : 0.0, 'f', 6),
+            tone ? "Tone" : "",
+            toneText, toneText, "023", "NN",
+            mode.isEmpty() ? QStringLiteral("FM") : mode,
+            QString::number(std::max(m.step, 1) / 1000.0, 'f', 2),
+            "", m.group};
+        QStringList escaped;
+        for (const QString& v : f) escaped << csvEscape(v);
+        lines << escaped.join(',');
+    }
+    return lines.join("\r\n").toUtf8() + QByteArray("\r\n");
+}
 
 QByteArray MemoryCsvCompat::serialize(const QList<MemoryCsvRecord>& records)
 {
@@ -624,8 +753,14 @@ MemoryCsvParseResult MemoryCsvCompat::parse(const QByteArray& bytes)
                 sawHeader = true;
                 continue;
             }
+            if (looksLikeRepeaterBookHeader(fields)) {
+                result.format = MemoryCsvFormat::RepeaterBook;
+                chirpCols = chirpColumnIndex(fields);
+                sawHeader = true;
+                continue;
+            }
 
-            result.errors << "Line 1: header does not match the SmartSDR or CHIRP memory CSV format.";
+            result.errors << "Line 1: header does not match the SmartSDR, CHIRP or RepeaterBook CSV format.";
             return result;
         }
 
@@ -633,6 +768,8 @@ MemoryCsvParseResult MemoryCsvCompat::parse(const QByteArray& bytes)
         QString error;
         const bool parsed = (result.format == MemoryCsvFormat::Chirp)
             ? parseChirpRecord(fields, chirpCols, i + 1, record, error)
+            : (result.format == MemoryCsvFormat::RepeaterBook)
+            ? parseRepeaterBookRecord(fields, chirpCols, i + 1, record, error)
             : parseRecord(fields, i + 1, record, error);
         if (!parsed) {
             result.errors << error;
@@ -642,7 +779,7 @@ MemoryCsvParseResult MemoryCsvCompat::parse(const QByteArray& bytes)
     }
 
     if (!sawHeader)
-        result.errors << "Missing SmartSDR or CHIRP memory CSV header.";
+        result.errors << "Missing SmartSDR, CHIRP or RepeaterBook CSV header.";
 
     return result;
 }
@@ -652,6 +789,7 @@ QString MemoryCsvCompat::formatName(MemoryCsvFormat format)
     switch (format) {
     case MemoryCsvFormat::SmartSdr: return QStringLiteral("SmartSDR");
     case MemoryCsvFormat::Chirp:    return QStringLiteral("CHIRP");
+    case MemoryCsvFormat::RepeaterBook: return QStringLiteral("RepeaterBook");
     case MemoryCsvFormat::Unknown:  break;
     }
     return QStringLiteral("unknown");

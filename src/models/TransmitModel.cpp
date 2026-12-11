@@ -601,8 +601,23 @@ void TransmitModel::loadHostProfileStore(const QJsonObject& doc)
     m_hostProfileModified = false;
     refreshHostProfileList();
     const QString active = doc.value(QStringLiteral("active")).toString();
-    if (const HostTxProfile* profile = findHostProfile(active)) {
+    const HostTxProfile* profile = findHostProfile(active);
+    if (profile) {
         m_activeProfile = active;
+    }
+    // THE OPERATOR'S LAST VALUES, not the profile's. Re-applying the active
+    // profile on every connect threw away anything set since it was loaded:
+    // PROC switched off came back on because "3K" was saved with it on
+    // (K0KOZ, SunSDR, 2026-12-11). The working copy is saved with the store
+    // (hostProfileStore) and wins; the profile is only the fallback for a
+    // store written before the working copy existed.
+    auto working = HostTxProfile::fromJson(
+        doc.value(QStringLiteral("working")).toObject());
+    if (working) {
+        working->name = m_activeProfile;
+        applyHostProfile(*working);
+        m_hostProfileModified = profile && !profile->sameValues(m_hostWorking);
+    } else if (profile) {
         applyHostProfile(*profile);
     }
     emit hostProfileStateChanged();
@@ -615,9 +630,17 @@ QJsonObject TransmitModel::hostProfileStore() const
     for (const HostTxProfile& p : m_hostProfiles) {
         profiles.append(p.toJson());
     }
-    return QJsonObject{{QStringLiteral("version"), kHostProfileStoreVersion},
-                       {QStringLiteral("active"), m_activeProfile},
-                       {QStringLiteral("profiles"), profiles}};
+    QJsonObject doc{{QStringLiteral("version"), kHostProfileStoreVersion},
+                    {QStringLiteral("active"), m_activeProfile},
+                    {QStringLiteral("profiles"), profiles}};
+    if (m_hostWorkingValid) {
+        // The values in use right now, restored on the next connect. Named
+        // only so fromJson accepts it; the name is not a profile.
+        HostTxProfile working = m_hostWorking;
+        working.name = QStringLiteral("~working");
+        doc.insert(QStringLiteral("working"), working.toJson());
+    }
+    return doc;
 }
 
 bool TransmitModel::saveHostProfile(const QString& rawName)
@@ -740,6 +763,8 @@ void TransmitModel::noteHostValuesCommanded()
         m_hostProfileModified = modified;
         emit hostProfileStateChanged();
     }
+    // Persist the operator's values so a restart restores them.
+    emit hostProfileStoreChanged(hostProfileStore());
 }
 
 void TransmitModel::reconcileHostProfile()
@@ -830,6 +855,7 @@ void TransmitModel::setMicLevel(int level)
 void TransmitModel::setMicAcc(bool on)
 {
     emit commandReady(QString("mic acc %1").arg(on ? 1 : 0));
+    emit micAccCommandIssued(on);
 }
 
 void TransmitModel::setSpeechProcessorEnable(bool on)
@@ -969,6 +995,7 @@ void TransmitModel::setAmCarrierLevel(int level)
         emit phoneStateChanged();
     }
     emit commandReady(QString("transmit set am_carrier=%1").arg(level));
+    emit amCarrierCommandIssued(level);
 }
 
 void TransmitModel::setDexp(bool on)
