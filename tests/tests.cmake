@@ -65,12 +65,39 @@ unset(_aether_root_code)
 unset(_aether_stray_targets)
 unset(_aether_stray_registrations)
 
+add_executable(dmr_iq_receiver_test tests/dmr_iq_receiver_test.cpp)
+set_target_properties(dmr_iq_receiver_test PROPERTIES AUTOMOC OFF)
+target_link_libraries(dmr_iq_receiver_test PRIVATE aether_dmr_host)
+add_test(NAME dmr_iq_receiver_test COMMAND dmr_iq_receiver_test)
+
+add_executable(ysf_iq_receiver_test tests/ysf_iq_receiver_test.cpp)
+set_target_properties(ysf_iq_receiver_test PROPERTIES AUTOMOC OFF)
+target_link_libraries(ysf_iq_receiver_test PRIVATE aether_dmr_host)
+add_test(NAME ysf_iq_receiver_test COMMAND ysf_iq_receiver_test)
+
+# Voice codec plugin interface (sdk/dvcodec/dvcodec_abi.h). The test plugin
+# makes a tone, not speech; its name is deliberately not dvcodec so the app
+# never picks it up from the build folder.
+add_library(dvcodec_test_tone MODULE tests/dvcodec_tone_plugin.c)
+set_target_properties(dvcodec_test_tone PROPERTIES AUTOMOC OFF AUTOUIC OFF)
+target_include_directories(dvcodec_test_tone PRIVATE ${CMAKE_SOURCE_DIR}/sdk)
+add_executable(dvcodec_loader_test tests/dvcodec_loader_test.cpp src/models/DvCodecLibrary.cpp)
+set_target_properties(dvcodec_loader_test PROPERTIES AUTOMOC OFF)
+target_include_directories(dvcodec_loader_test PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/sdk)
+target_link_libraries(dvcodec_loader_test PRIVATE Qt6::Core)
+add_dependencies(dvcodec_loader_test dvcodec_test_tone)
+add_test(NAME dvcodec_loader_test COMMAND dvcodec_loader_test $<TARGET_FILE:dvcodec_test_tone>)
 
 # ── Digital-voice / D-STAR tests ─────────────────────────────────────────────
 # Guarded by the same condition as the aether-dv-waveform target they exercise.
 # DIGITAL_VOICE_WAVEFORM_DIR, CRDV_DIR and crdv::crdv are all defined by the time
 # the root file reaches its include() of this one.
 if((UNIX OR WIN32) AND ENABLE_DSTAR)
+    add_executable(dstar_iq_receiver_test tests/dstar_iq_receiver_test.cpp)
+    set_target_properties(dstar_iq_receiver_test PROPERTIES AUTOMOC OFF)
+    target_link_libraries(dstar_iq_receiver_test PRIVATE aether_dstar_host)
+    add_test(NAME dstar_iq_receiver_test COMMAND dstar_iq_receiver_test)
+
     add_test(NAME aether_dv_waveform_no_args
         COMMAND ${CMAKE_COMMAND}
             -DHELPER=$<TARGET_FILE:aether-dv-waveform>
@@ -4779,3 +4806,8 @@ set_target_properties(vst_rack_widget_test PROPERTIES AUTOMOC ON)
 add_test(NAME vst_rack_widget_test COMMAND vst_rack_widget_test)
 set_tests_properties(vst_rack_widget_test PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+add_executable(sigid_classifier_test tests/sigid_classifier_test.cpp)
+set_target_properties(sigid_classifier_test PROPERTIES AUTOMOC OFF)
+target_link_libraries(sigid_classifier_test PRIVATE aether_dmr_host)
+add_test(NAME sigid_classifier_test COMMAND sigid_classifier_test)

@@ -796,6 +796,8 @@ void DStarModemPage::refreshService()
         sliceText = tr("Slice %1  %2 MHz")
             .arg(slice->letter())
             .arg(displayFrequency(slice->frequency()));
+    } else if (model.hostReceiveAvailable()) {
+        sliceText = tr("Receives on slice A");
     } else {
         sliceText = tr("No DSTR slice");
     }
@@ -1107,6 +1109,21 @@ void DStarModemPage::startStopService()
         return;
     }
     DStarModel& model = m_radio->dstarModel();
+    // SunSDR and other host-DSP radios: the app demodulates D-STAR itself,
+    // no Flex waveform helper and no ThumbDV needed to hear callsigns.
+    if (model.hostReceiveAvailable()) {
+        if (model.serviceActive()) {
+            m_radio->stopDStarHostReceive();
+        } else {
+            QString error;
+            if (!m_radio->startDStarHostReceive(&error))
+                setError(error);
+            else
+                setError({});
+        }
+        refreshService();
+        return;
+    }
     if (model.serviceActive()) {
         model.stop();
         return;

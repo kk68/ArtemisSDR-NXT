@@ -101,3 +101,11 @@ third_party/sherpa-onnx-*.tar.bz2
 # .NET build output of the sunsdr_bridge TelemetryPolicyTest project
 tests/sunsdr_bridge/obj/
 tests/sunsdr_bridge/bin/
+
+# Digital-voice codec plugins are never committed or shipped (sdk/dvcodec,
+# docs/dv-codec-plugins.md). Only the test tone plugin's source is tracked.
+codecs/
+dvcodec.dll
+libdvcodec.so
+libdvcodec.dylib
+**/mbelib/

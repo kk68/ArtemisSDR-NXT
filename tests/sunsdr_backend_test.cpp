@@ -172,6 +172,16 @@ int main(int argc, char** argv)
               "restores and captures frequency, mode, and passband");
         check(roundTrip.agcMode == QLatin1String("slow") && roundTrip.agcThreshold == -112,
               "restores and captures AGC mode and gain");
+        {
+            // Out of the amateur bands (GEN) above 2 m: still restored.
+            SunSdrBackend gen;
+            RestoredRadioState genState;
+            genState.rfFrequencyHz = 149'200'000.0;
+            genState.mode = QStringLiteral("NFM");
+            gen.applyRestoredState(genState);
+            check(gen.currentOperatingState().rfFrequencyHz == 149'200'000.0,
+                  "restores a GEN-band frequency above 2 m (149.2 MHz)");
+        }
         check(roundTrip.extension.value(QStringLiteral("rfGain")).toObject()
                   .value(QStringLiteral("frontEndState")).toInt() == 1,
               "restores and captures the shared SunSDR ATT/PRE selector");

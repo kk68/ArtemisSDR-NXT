@@ -1,6 +1,9 @@
 #pragma once
 
 #include <QByteArray>
+#include <complex>
+#include <cstddef>
+#include <functional>
 #include <QList>
 #include <QMap>
 #include <QObject>
@@ -530,6 +533,36 @@ public:
     virtual void setSliceLocked(int sliceId, bool locked)
     {
         Q_UNUSED(sliceId); Q_UNUSED(locked);
+    }
+
+    // Host-DSP radios only: hand a slice's receive IQ to an in-app consumer
+    // (the D-STAR receiver) before demodulation. The tap runs on the
+    // backend's IQ thread with the wideband IQ (analytic: a signal above the
+    // centre is at a positive frequency), its sample rate, and the
+    // slice's offset from the IQ centre; it must not block. An empty tap
+    // removes it. Returns false when the backend or slice has no tap.
+    using SliceIqTap = std::function<void(const std::complex<float>* iq,
+                                          std::size_t count,
+                                          double sampleRateHz,
+                                          double sliceOffsetHz)>;
+    virtual bool supportsSliceIqTap() const { return false; }
+    virtual bool setSliceIqTap(int sliceId, SliceIqTap tap)
+    {
+        Q_UNUSED(sliceId); Q_UNUSED(tap);
+        return false;
+    }
+
+    // Host-DSP radios only: let an in-app decoder (digital voice) replace a
+    // slice's demodulated audio. Called on the audio path with the block the
+    // slice just produced (interleaved stereo float, `frames` frames at
+    // `sampleRateHz`); return true after overwriting it, false to keep it.
+    // Must not block. An empty function removes it.
+    using SliceAudioSubstitute = std::function<bool(float* stereo, std::size_t frames,
+                                                    double sampleRateHz)>;
+    virtual bool setSliceAudioSubstitute(int sliceId, SliceAudioSubstitute substitute)
+    {
+        Q_UNUSED(sliceId); Q_UNUSED(substitute);
+        return false;
     }
 
     // The ANTENNA TUNER, and NOT setTune().

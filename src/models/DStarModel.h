@@ -163,6 +163,16 @@ public:
     bool helperAvailable() const;
     QString vocoderLabel() const;
 
+    // Host-side receive (SunSDR and other radios whose DSP runs on the PC):
+    // the app demodulates D-STAR itself instead of launching the Flex
+    // waveform helper. RadioModel drives these; the page reads the usual
+    // service getters, which report the host receiver while it runs.
+    void setHostReceiveAvailable(bool available);
+    bool hostReceiveAvailable() const { return m_hostAvailable; }
+    void setHostReceiveActive(bool active, int sliceId = -1);
+    bool hostReceiveActive() const { return m_hostActive; }
+    void setHostReceiveDetail(const QString& detail);
+
 signals:
     void configurationChanged();
     void serialDevicesChanged();
@@ -200,6 +210,10 @@ private:
     quint64 m_serialProbeGeneration{0};
     quint64 m_activeSerialProbeGeneration{0};
     bool m_autoSelectSerial{false};
+    bool m_hostAvailable{false};
+    bool m_hostActive{false};
+    int m_hostSliceId{-1};
+    QString m_hostDetail;
 
     static constexpr qsizetype kMaximumTrafficEntries = 500;
 };

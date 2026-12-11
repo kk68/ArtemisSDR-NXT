@@ -126,6 +126,30 @@ or any other loss arising from its use. You, the licensed operator, are solely
 responsible for the lawful operation of your station — frequencies, power,
 emissions, and compliance with your licence and local regulations.
 
+### Digital voice, codecs and monitoring
+
+- **No voice codec is included.** DMR, Fusion and D-STAR speech uses AMBE /
+  AMBE+2, proprietary vocoders from Digital Voice Systems, Inc. (DVSI) that
+  may be covered by patents or licences where you live. ArtemisSDR-NXT ships
+  only a plugin interface ([`sdk/dvcodec`](sdk/dvcodec/dvcodec_abi.h), MIT).
+  The project does not distribute, build, link to, recommend or support any
+  codec implementation. If you install one, **you are responsible for having
+  the right to use it.** Details: [docs/dv-codec-plugins.md](docs/dv-codec-plugins.md).
+  The installers and the source repository exclude codec files.
+- **No ID database is included.** DMR callsigns come from a RadioID file you
+  download and load yourself.
+- **Encryption is never decoded or bypassed.** A DMR call that announces
+  encryption (privacy header or privacy service option) is shown as encrypted,
+  and its voice is not passed to any codec from that point on.
+- **Receive and listen lawfully.** The digital-voice receivers and the Signal
+  ID tab work on any frequency the radio can tune, including non-amateur
+  services. In many countries it is restricted or illegal to listen to, record,
+  repeat, publish or act on communications that are not meant for the public
+  (in the US, for example, 47 U.S.C. § 605 and the Electronic Communications
+  Privacy Act; some states also restrict receivers in vehicles). **You are
+  responsible for what you monitor and for what you do with it.** This is not
+  legal advice.
+
 Distributed free of charge under the GNU General Public License v3 for the
 amateur radio community.
 
@@ -136,6 +160,7 @@ amateur radio community.
 - [Who this is for](#who-this-is-for)
 - [What works](#what-works)
 - [Current limitations](#current-limitations)
+- [Digital voice, codecs and monitoring](#digital-voice-codecs-and-monitoring)
 - [Privacy & network activity](#privacy--network-activity)
 - [Getting started](#getting-started)
 - [Troubleshooting](#troubleshooting)
@@ -177,6 +202,15 @@ You'll get the most out of ArtemisSDR-NXT if:
 - Up to two panadapter windows and eight slices
 - Remote operation through a Protocol 2 UDP relay
 
+**Digital voice and signal identification (SunSDR2 DX, slice A, receive only)**
+
+- DMR Tier II receive: talker and talkgroup IDs, time slot, colour code, call
+  log; voice with a user-installed codec plugin
+- System Fusion receive: callsigns, repeaters, DG-ID; DN voice with a plugin
+- D-STAR receive: header and 20-character message
+- Signal ID: names FM (with CTCSS), APRS/AX.25 (decoded), DMR, Fusion,
+  P25 phase 1 (detected, not decoded), 9600-baud packet and more
+
 **Everywhere**
 
 - Client-side noise reduction: NR2, NR4, DeepFilterNet, RNNoise, NVIDIA BNR, and more
@@ -198,6 +232,11 @@ You'll get the most out of ArtemisSDR-NXT if:
   on air by the maintainer.
 - First transmit on any band should always go into a dummy load with an external
   wattmeter; verify your power calibration before operating.
+- **Digital voice is receive-only and SunSDR-only** (slice A). DMR is Tier II
+  only: it does not follow trunked systems (Capacity Plus, Connect Plus,
+  Tier III). P25 is detected, not decoded. D-STAR has no voice yet. Weak
+  signals give rough speech, and the DMR IDs (which are checksum-protected)
+  often don't decode at all on them.
 
 ## Privacy & network activity
 
@@ -228,6 +267,11 @@ On your PC, ArtemisSDR-NXT stores:
 - Windows Credential Manager — passwords you save (QRZ, KiwiSDR, MQTT, …).
 - Windows Firewall — the installer adds one inbound rule for the D-STAR
   waveform helper, if installed.
+
+**Digital-voice IQ captures** are off. They are written only if you start
+the app with the environment variable `ARTEMIS_DV_CAPTURE=1` (a developer
+aid), to `%LOCALAPPDATA%\ArtemisSDR-NXT\dv-captures\`: raw receive IQ of
+what you tuned, at most 20 files of 30 s. Delete the folder when done.
 
 **Network servers you can turn on.** CAT (rigctld / Kenwood), TCI and the KISS
 TNC are **off until you enable them**. When enabled they listen on **all network

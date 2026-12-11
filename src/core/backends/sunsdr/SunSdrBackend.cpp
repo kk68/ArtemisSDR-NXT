@@ -39,6 +39,11 @@ namespace {
 constexpr auto kPanId = "0xe1000000";
 constexpr auto kRx2PanId = "0xe1000001";
 constexpr double kPrimaryOffsetHz = 92'500.0;
+// Frequencies restored at start-up: anything the operator could tune, including
+// outside the amateur bands (GEN). 2 m is sampled in the third Nyquist zone of
+// the 122.88 MHz ADC clock, which ends at 184.32 MHz.
+constexpr double kMinRestoreHz = 100'000.0;
+constexpr double kMaxRestoreHz = 184'320'000.0;
 constexpr double kDxMeterCalibrationDb = 18.98;
 constexpr int kMeterPublishIntervalMs = 100;
 constexpr std::chrono::nanoseconds kTxPacketPeriod{5'120'000};
@@ -662,7 +667,7 @@ RadioCapabilities SunSdrBackend::capabilities() const
     c.maxPanadapters = 2;
     c.sampleRatesHz = {39062, 78125, 156250, 312500};
     c.tuningMinHz = 0.0;
-    c.tuningMaxHz = 148'000'000.0;
+    c.tuningMaxHz = kMaxRestoreHz;
     c.canTransmit = true;
     c.hostModulates = true;
     c.takesTxAudioOverSeam = true;
@@ -785,7 +790,7 @@ void SunSdrBackend::applyRestoredState(const RestoredRadioState& state)
     setProperty("sunsdr.restoredAgcMode", QVariant{});
     setProperty("sunsdr.agcMode", QStringLiteral("med"));
 
-    if (state.rfFrequencyHz >= 100'000.0 && state.rfFrequencyHz <= 148'000'000.0)
+    if (state.rfFrequencyHz >= kMinRestoreHz && state.rfFrequencyHz <= kMaxRestoreHz)
         m_frequencyHz = state.rfFrequencyHz;
     const QString mode = state.mode.trimmed().toUpper();
     if (receiveModeNames().contains(mode)) m_mode = mode;
@@ -873,7 +878,7 @@ void SunSdrBackend::applyRestoredState(const RestoredRadioState& state)
         const int low = sub.value(QStringLiteral("filterLowHz")).toInt(100);
         const int high = sub.value(QStringLiteral("filterHighHz")).toInt(2900);
         const QString agc = sub.value(QStringLiteral("agcMode")).toString().trimmed().toLower();
-        if (frequencyHz >= 100'000.0 && frequencyHz <= 148'000'000.0
+        if (frequencyHz >= kMinRestoreHz && frequencyHz <= kMaxRestoreHz
             && receiveModeNames().contains(subMode) && low < high) {
             m_subSliceActive = true;
             m_subFrequencyHz = frequencyHz;
@@ -893,9 +898,9 @@ void SunSdrBackend::applyRestoredState(const RestoredRadioState& state)
     const QJsonObject rx2 = state.extension.value(QStringLiteral("rx2")).toObject();
     if (rx2.value(QStringLiteral("enabled")).toBool(false)) {
         m_restoreRx2 = true;
-        m_rx2FrequencyHz = qBound(100'000.0,
+        m_rx2FrequencyHz = qBound(kMinRestoreHz,
             rx2.value(QStringLiteral("frequencyHz")).toDouble(m_frequencyHz),
-            148'000'000.0);
+            kMaxRestoreHz);
         const QString restoredMode = rx2.value(QStringLiteral("mode"))
             .toString(QStringLiteral("USB")).trimmed().toUpper();
         if (receiveModeNames().contains(restoredMode)) m_rx2Mode = restoredMode;
@@ -916,8 +921,8 @@ void SunSdrBackend::applyRestoredState(const RestoredRadioState& state)
         const QJsonObject sub = rx2.value(QStringLiteral("subSlice")).toObject();
         if (sub.value(QStringLiteral("enabled")).toBool(false)) {
             m_rx2SubSliceActive = true;
-            m_rx2SubFrequencyHz = qBound(100'000.0, sub.value(
-                QStringLiteral("frequencyHz")).toDouble(m_rx2FrequencyHz), 148'000'000.0);
+            m_rx2SubFrequencyHz = qBound(kMinRestoreHz, sub.value(
+                QStringLiteral("frequencyHz")).toDouble(m_rx2FrequencyHz), kMaxRestoreHz);
             const QString mode = sub.value(QStringLiteral("mode"))
                 .toString(m_rx2Mode).trimmed().toUpper();
             m_rx2SubMode = receiveModeNames().contains(mode) ? mode : m_rx2Mode;
@@ -1378,6 +1383,17 @@ void SunSdrBackend::openSession(const RadioConnectRequest& request)
                 audioIq.emplace_back(ri[index], rq[index]);
             }
             m_rxIqSamplesToDsp += static_cast<std::uint64_t>(count);
+            if (const auto tap = m_sliceIqTap.load(std::memory_order_acquire); tap && *tap) {
+                // The wire is the conjugate of analytic IQ (a signal above the
+                // centre arrives at a negative frequency; see Hl2RxDsp). The
+                // tap promises analytic IQ, so FM reads the right way up and
+                // the slice offset points at the slice.
+                thread_local std::vector<std::complex<float>> analytic;
+                analytic.resize(audioIq.size());
+                for (std::size_t n = 0; n < audioIq.size(); ++n)
+                    analytic[n] = std::conj(audioIq[n]);
+                (*tap)(analytic.data(), analytic.size(), kDspInputRate, m_dsp.shiftHz());
+            }
             m_dsp.processIqBlock(audioIq);
             if (subSliceActive) {
                 m_subDsp.processIqBlock(audioIq);
@@ -2166,9 +2182,22 @@ void SunSdrBackend::processRx2TopologyStep()
     m_rx2TopologyTimer->start(qMax(0, step.delayMs));
 }
 
-void SunSdrBackend::handleSliceAudio(int sliceId, const std::vector<float>& pcm)
+void SunSdrBackend::handleSliceAudio(int sliceId, const std::vector<float>& demodulated)
 {
     const std::lock_guard<std::recursive_mutex> lock(m_rxAudioStateMutex);
+    // Digital voice decoded in the app replaces slice A's FM audio (the
+    // buzz of the digital signal) while a call is on the air.
+    const std::vector<float>* source = &demodulated;
+    if (sliceId == 0) {
+        if (const auto substitute = m_sliceAudioSubstitute.load(std::memory_order_acquire);
+            substitute && *substitute) {
+            m_substitutedAudio.assign(demodulated.begin(), demodulated.end());
+            if ((*substitute)(m_substitutedAudio.data(), m_substitutedAudio.size() / 2,
+                              kSliceAudioRateHz))
+                source = &m_substitutedAudio;
+        }
+    }
+    const std::vector<float>& pcm = *source;
     emit sliceAudioFrameReady(sliceId, floatBytes(pcm));
     if (!m_rtSubSliceActive.load(std::memory_order_acquire)) {
         m_audioMix.assign(pcm.size(), 0.0f);
@@ -2658,6 +2687,31 @@ void SunSdrBackend::storeRepeater(int sliceId, const RepeaterState& r)
     if (sliceId == m_txSliceId) applyTxCtcss();
     emitRepeaterState(sliceId);
     emit operatingStateChanged();
+}
+
+bool SunSdrBackend::setSliceAudioSubstitute(int sliceId, SliceAudioSubstitute substitute)
+{
+    if (sliceId != 0)
+        return false;
+    if (substitute)
+        m_sliceAudioSubstitute.store(
+            std::make_shared<const SliceAudioSubstitute>(std::move(substitute)),
+            std::memory_order_release);
+    else
+        m_sliceAudioSubstitute.store(nullptr, std::memory_order_release);
+    return true;
+}
+
+bool SunSdrBackend::setSliceIqTap(int sliceId, SliceIqTap tap){
+    // Slice A only for now: it owns the main receiver's IQ and shift.
+    if (sliceId != 0)
+        return false;
+    if (tap)
+        m_sliceIqTap.store(std::make_shared<const SliceIqTap>(std::move(tap)),
+                           std::memory_order_release);
+    else
+        m_sliceIqTap.store(nullptr, std::memory_order_release);
+    return true;
 }
 
 double SunSdrBackend::repeaterTxShiftHz(int sliceId) const noexcept

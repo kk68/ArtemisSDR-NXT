@@ -1,4 +1,8 @@
 #include "RadioModel.h"
+#include "DStarHostSession.h"
+#include "DmrHostSession.h"
+#include "YsfHostSession.h"
+#include "SignalIdSession.h"
 #include "core/GuiClientIdentityPolicy.h"
 #include "AntennaAliasStore.h"
 #include "BandDefs.h"
@@ -1944,6 +1948,12 @@ void RadioModel::teardownBackend()
     // here rather than only in onDisconnected(), because a family switch never
     // reaches that path — see hasWsprTxStream().
     m_wsprTxSeamAudioArmed = false;
+    // The D-STAR tap lives in the backend: remove it before the backend goes.
+    stopDStarHostReceive();
+    stopDmrHostReceive();
+    stopYsfHostReceive();
+    stopSignalId();
+    m_dstarModel.setHostReceiveAvailable(false);
     m_backend.reset();
     m_connection = nullptr;
     m_panStream = nullptr;
@@ -6416,6 +6426,7 @@ void RadioModel::onConnected()
     if (AppSettings::instance().value("InhibitSleepWhileConnected", "False").toString() == "True")
         m_sleepInhibitor.acquire("ArtemisSDR-NXT connected to radio");
 
+    refreshDStarHostAvailability();
     emit connectionStateChanged(true);
     // A Flex dumps its memory slots as status during the handshake below. A
     // radio without any has nothing to dump, so the bank is what populates the
@@ -7363,6 +7374,11 @@ void RadioModel::restoreTuneInhibit()
 void RadioModel::onDisconnected()
 {
     qCDebug(lcProtocol) << "RadioModel: disconnected";
+    stopDStarHostReceive();
+    stopDmrHostReceive();
+    stopYsfHostReceive();
+    stopSignalId();
+    m_dstarModel.setHostReceiveAvailable(false);
     m_guiClientRegistrationState.reset();
     for (auto it = m_pendingBackendWaterfallRows.begin();
          it != m_pendingBackendWaterfallRows.end(); ++it) {
@@ -12226,6 +12242,130 @@ void RadioModel::releaseAllDaxChannels(PanadapterStream::DaxConsumer who)
     if (!m_panStream)
         return;
     m_panStream->releaseAllDaxChannels(who);
+}
+
+bool RadioModel::dstarHostReceiveSupported() const
+{
+    return DStarHostSession::compiledIn() && m_backend && m_backend->supportsSliceIqTap();
+}
+
+void RadioModel::refreshDStarHostAvailability()
+{
+    m_dstarModel.setHostReceiveAvailable(isConnected() && dstarHostReceiveSupported());
+}
+
+bool RadioModel::startDStarHostReceive(QString* error)
+{
+    if (!isConnected() || !dstarHostReceiveSupported()) {
+        if (error) *error = tr("Connect a SunSDR to receive D-STAR.");
+        return false;
+    }
+    stopDmrHostReceive();   // one slice IQ tap: D-STAR, DMR, Fusion and Signal ID take turns
+    stopYsfHostReceive();
+    stopSignalId();
+    if (!m_dstarHost)
+        m_dstarHost = new DStarHostSession(&m_dstarModel, this);
+    // Slice A: the SunSDR tap carries the main receiver's IQ.
+    return m_dstarHost->start(m_backend.get(), 0, error);
+}
+
+void RadioModel::stopDStarHostReceive()
+{
+    if (m_dstarHost)
+        m_dstarHost->stop();
+}
+
+bool RadioModel::dmrHostReceiveSupported() const
+{
+    return m_backend && m_backend->supportsSliceIqTap();
+}
+
+DmrHostSession* RadioModel::dmrHostSession()
+{
+    if (!m_dmrHost)
+        m_dmrHost = new DmrHostSession(this);
+    return m_dmrHost;
+}
+
+bool RadioModel::startDmrHostReceive(QString* error)
+{
+    if (!isConnected() || !dmrHostReceiveSupported()) {
+        if (error) *error = tr("Connect a SunSDR to receive DMR.");
+        return false;
+    }
+    stopDStarHostReceive();   // one slice IQ tap: D-STAR, DMR, Fusion and Signal ID take turns
+    stopYsfHostReceive();
+    stopSignalId();
+    // Slice A: the SunSDR tap carries the main receiver's IQ.
+    return dmrHostSession()->start(m_backend.get(), 0, error);
+}
+
+void RadioModel::stopDmrHostReceive()
+{
+    if (m_dmrHost)
+        m_dmrHost->stop();
+}
+
+bool RadioModel::ysfHostReceiveSupported() const
+{
+    return m_backend && m_backend->supportsSliceIqTap();
+}
+
+YsfHostSession* RadioModel::ysfHostSession()
+{
+    if (!m_ysfHost)
+        m_ysfHost = new YsfHostSession(this);
+    return m_ysfHost;
+}
+
+bool RadioModel::startYsfHostReceive(QString* error)
+{
+    if (!isConnected() || !ysfHostReceiveSupported()) {
+        if (error) *error = tr("Connect a SunSDR to receive System Fusion.");
+        return false;
+    }
+    stopDStarHostReceive();   // one slice IQ tap: D-STAR, DMR, Fusion and Signal ID take turns
+    stopDmrHostReceive();
+    stopSignalId();
+    // Slice A: the SunSDR tap carries the main receiver's IQ.
+    return ysfHostSession()->start(m_backend.get(), 0, error);
+}
+
+void RadioModel::stopYsfHostReceive()
+{
+    if (m_ysfHost)
+        m_ysfHost->stop();
+}
+
+bool RadioModel::signalIdSupported() const
+{
+    return m_backend && m_backend->supportsSliceIqTap();
+}
+
+SignalIdSession* RadioModel::signalIdSession()
+{
+    if (!m_signalId)
+        m_signalId = new SignalIdSession(this);
+    return m_signalId;
+}
+
+bool RadioModel::startSignalId(QString* error)
+{
+    if (!isConnected() || !signalIdSupported()) {
+        if (error) *error = tr("Connect a SunSDR to identify signals.");
+        return false;
+    }
+    stopDStarHostReceive();   // one slice IQ tap: D-STAR, DMR, Fusion and Signal ID take turns
+    stopDmrHostReceive();
+    stopYsfHostReceive();
+    // Slice A: the SunSDR tap carries the main receiver's IQ.
+    return signalIdSession()->start(m_backend.get(), 0, error);
+}
+
+void RadioModel::stopSignalId()
+{
+    if (m_signalId)
+        m_signalId->stop();
 }
 
 } // namespace AetherSDR

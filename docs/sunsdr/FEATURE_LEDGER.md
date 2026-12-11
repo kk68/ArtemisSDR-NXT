@@ -7,6 +7,96 @@ Last updated: 2026-12-11. Upstream base:
 **Done** means implemented and covered by tests or documented live RX use.
 **Partial** means useful with a known gap. **Planned** means not product-enabled.
 
+## DMR, System Fusion and D-STAR receive; voice codec plugins (2026-12-11)
+
+**Partial.** The digital-modes dialog gains D-STAR, DMR and Fusion tabs that
+decode on the host from slice A's IQ. No external modem is needed. The three
+share the slice IQ tap, so starting one stops the others.
+
+DMR (`src/core/dmr/`) is Tier II receive. The chain is 4FSK discriminator,
+RRC filter, then sync fit, with automatic polarity, frequency offset and
+slot (from CACH). It decodes slot type (Golay), EMB (QR 16,7), BPTC(196,96),
+full LC (RS 12,9) and embedded LC. The tab shows the talker and talkgroup per
+time slot, the colour code, a call log with lengths, and grey rows for
+beacon/idle periods with no call. Callsigns come from a RadioID `user.csv`
+or `DMRIds.dat`. Live: N3QEM 145.16375 locks at CC 13, and its 64 s idle
+beacons are logged. Live on 152.285 MHz (2026-12-11): a call decoded with
+its IDs (TS1, TG 1, from 1632) and played through a codec plugin; weak
+calls from the same repeater (each AMBE frame needing ~2.3 corrected bits)
+play rough and their checksum-protected IDs usually fail.
+
+Noise protection: a call opens only on a clean voice sync (fit quality
+0.18) followed by two voice bursts whose EMB decodes with at most one bit
+error and the same colour code; their frames are held and handed over
+when the call opens. The shown colour code changes only after three equal
+reads, and slot types count only with at most one Golay error. When the
+tracked timing goes quiet for three bursts the receiver searches again and
+moves to another station's timing. On 22 live captures this opened a call
+only on the one with real voice (the previous receiver opened 360 ms
+"calls" on fading idle traffic). A call with the privacy service option
+or a PI header is flagged encrypted and its voice never reaches the codec.
+`dmr_iq_receiver_test <capture files>` replays captures.
+
+Fusion (`src/core/ysf/`) shares DMR's 4800-baud front end
+(`src/core/fsk4/`). It locks on the 40-bit frame sync once a FICH decodes
+(Golay(24,12), K=5 Viterbi, CRC), in either polarity. It shows source,
+destination, uplink/downlink repeaters, DG-ID and mode, from header and
+terminator frames or, joining late, from the DN data channel. DN (V/D
+mode 2) voice is reduced to the 49 AMBE+2 parameter bits for the plugin.
+VW (IMBE) and V/D mode 1 voice are not decoded yet. Verified on synthetic
+signals only; no live Fusion signal heard yet.
+
+D-STAR receive is phase 1: header and 20-character message. It has no late
+entry yet and no voice.
+
+**IQ tap fix.** SunSDR wire IQ is the conjugate of analytic IQ: a signal
+above the NCO arrives at a negative frequency. `setSliceIqTap` now delivers
+analytic IQ. Before the fix, DMR locked but did not decode, and off-centre
+D-STAR offsets were mirrored.
+
+**Voice.** The app ships no AMBE codec. A user-installed plugin (C ABI in
+`sdk/dvcodec/dvcodec_abi.h`, MIT; see `docs/dv-codec-plugins.md`) is loaded
+on DMR Start. During a call, its speech replaces slice A's audio through
+`IRadioBackend::setSliceAudioSubstitute` (SunSDR: slice 0, 24 kHz stereo).
+While DMR or Fusion receive runs, slice A never plays its own FM audio:
+decoded speech during a call, silence otherwise (tying the mute to lock
+let the raw audio through whenever a weak signal dropped lock). Speech is
+raised by a fixed x24 to the level of the slice's FM audio, so AF sets
+both alike. Each call logs a codec check: frames, unusable frames,
+corrected bits per frame (random input averages 2.95), level.
+Mode 1 takes DMR air frames; mode 3 takes 49-bit AMBE+2 parameters for
+Fusion DN. Plugins are git-ignored and excluded from the installer and MSIX.
+Tests: `dmr_iq_receiver_test`, `ysf_iq_receiver_test`,
+`dstar_iq_receiver_test`, and `dvcodec_loader_test` with the tone-only
+test plugin.
+
+**Signal ID tab.** It listens on slice A (same IQ tap, so it takes turns
+with the receivers above) and names each transmission when it ends, with
+the evidence. It tracks a noise floor (20th percentile over 10 s); a
+signal starts at 8 dB over the floor for 60 ms and ends after 300 ms under
+4 dB. Analysis (`src/core/sigid/`, off the IQ thread) measures occupied
+bandwidth, FM deviation, FSK levels, symbol-rate lines (1200/2400/4800/9600),
+audio tones and CTCSS. DMR and Fusion are confirmed by their own receivers.
+1200-baud AX.25 is decoded (FCS-checked) and shown as `SRC>DEST,PATH: info`
+(APRS when UI/PID F0). Other 4800-baud modes are inferred: 4 levels means
+P25-like, 2 levels means D-STAR-like GMSK. P25 phase 1 is identified by
+its frame sync (two or more NIDs with the same NAC) and shows the NAC and
+the data units seen (voice, trunking control, data); the NID's BCH code is
+not decoded, so a NAC can be misread on a weak signal. Live on 149.2 MHz:
+P25 data, ~120 ms bursts every ~4 s. A button opens the matching tab.
+Live on 144.390: APRS packets via KV3B-1 decoded with callsigns; undecoded
+and weak bursts are labelled as such, not guessed. Test:
+`sigid_classifier_test` (synthetic carrier, FM voice with CTCSS, tone, APRS,
+4FSK, GMSK, 9600; or a capture file).
+
+## GEN-band frequencies restored at start-up (2026-12-11)
+
+**Done.** `applyRestoredState` rejected any saved frequency above 148 MHz,
+so a slice left out of band (GEN) came back on a band default. Main, sub
+and RX2 slices now restore anything from 100 kHz to 184.32 MHz (the top of
+the 122.88 MHz ADC's third Nyquist zone), and `tuningMaxHz` matches. Live:
+151.393 MHz restored. Test: `sunsdr_backend_test` (149.2 MHz case).
+
 ## Repeater list in RX Controls; RepeaterBook import, CHIRP export (2026-12-11)
 
 Ported from ArtemisSDR. The memory list imports a RepeaterBook CSV export

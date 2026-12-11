@@ -116,6 +116,9 @@ public:
     void setAmCarrierLevel(int level) override;
     void setMicAcc(bool on) override;
     void setSliceLocked(int sliceId, bool locked) override;
+    bool supportsSliceIqTap() const override { return true; }
+    bool setSliceIqTap(int sliceId, SliceIqTap tap) override;
+    bool setSliceAudioSubstitute(int sliceId, SliceAudioSubstitute substitute) override;
     void submitTxAudio(const QByteArray& int16Stereo, int sampleRateHz,
                        bool clientLeveled) override;
     void invokeExtension(const QString& ns, const QString& verb,
@@ -523,6 +526,12 @@ private:
     int m_amCarrierLevel = 50;
     bool m_micAcc = false;
     std::array<bool, 4> m_sliceLocked{};
+    // Slice A receive IQ tap (D-STAR). Swapped atomically: the IQ thread
+    // reads it per block while the GUI thread installs or removes it.
+    std::atomic<std::shared_ptr<const SliceIqTap>> m_sliceIqTap;
+    std::atomic<std::shared_ptr<const SliceAudioSubstitute>> m_sliceAudioSubstitute;
+    std::vector<float> m_substitutedAudio;   // guarded by m_rxAudioStateMutex
+    static constexpr double kSliceAudioRateHz = 24000.0;   // Hl2RxDsp::Config::audioSampleRateHz
     struct RepeaterState {
         QString direction = QStringLiteral("simplex");  // simplex | up | down
         double offsetHz = 0.0;

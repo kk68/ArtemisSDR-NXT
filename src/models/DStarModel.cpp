@@ -1262,8 +1262,38 @@ void DStarModel::stop()
     DigitalVoiceWaveformProcess::instance().stop();
 }
 
+void DStarModel::setHostReceiveAvailable(bool available)
+{
+    if (m_hostAvailable == available)
+        return;
+    m_hostAvailable = available;
+    emit serviceChanged();
+}
+
+void DStarModel::setHostReceiveActive(bool active, int sliceId)
+{
+    if (m_hostActive == active && m_hostSliceId == sliceId)
+        return;
+    if (!active && m_hostSliceId >= 0)
+        closeOpenReceive(m_hostSliceId);
+    m_hostActive = active;
+    m_hostSliceId = active ? sliceId : -1;
+    m_hostDetail = active ? tr("Listening for D-STAR") : QString();
+    emit serviceChanged();
+}
+
+void DStarModel::setHostReceiveDetail(const QString& detail)
+{
+    if (m_hostDetail == detail)
+        return;
+    m_hostDetail = detail;
+    emit serviceChanged();
+}
+
 bool DStarModel::serviceActive() const
 {
+    if (m_hostActive)
+        return true;
     return DigitalVoiceWaveformProcess::instance().isActive();
 }
 
@@ -1275,12 +1305,16 @@ bool DStarModel::serviceStopping() const
 
 QString DStarModel::serviceStateName() const
 {
+    if (m_hostActive)
+        return QStringLiteral("Running");
     const DigitalVoiceWaveformProcess& process = DigitalVoiceWaveformProcess::instance();
     return DigitalVoiceWaveformProcess::stateName(process.state());
 }
 
 QString DStarModel::serviceStatusText() const
 {
+    if (m_hostActive)
+        return m_hostDetail;
     return DigitalVoiceWaveformProcess::instance().statusText();
 }
 
@@ -1291,12 +1325,16 @@ QString DStarModel::serviceLastError() const
 
 QString DStarModel::serviceHealthName() const
 {
+    if (m_hostActive)
+        return QStringLiteral("Healthy");
     const DigitalVoiceWaveformProcess& process = DigitalVoiceWaveformProcess::instance();
     return DigitalVoiceWaveformProcess::healthName(process.health());
 }
 
 QString DStarModel::serviceHealthDetail() const
 {
+    if (m_hostActive)
+        return m_hostDetail;
     return DigitalVoiceWaveformProcess::instance().healthDetail();
 }
 
@@ -1307,11 +1345,15 @@ bool DStarModel::registrationVerified() const
 
 int DStarModel::activeSliceId() const
 {
+    if (m_hostActive)
+        return m_hostSliceId;
     return DigitalVoiceModeRegistry::instance().activeSliceId();
 }
 
 bool DStarModel::helperAvailable() const
 {
+    if (m_hostAvailable)
+        return true;
     const QString path = DigitalVoiceWaveformProcess::resolveExecutablePath(
         DigitalVoiceWaveformSettings::executablePath());
     return QFileInfo(path).isExecutable();
@@ -1319,6 +1361,8 @@ bool DStarModel::helperAvailable() const
 
 QString DStarModel::vocoderLabel() const
 {
+    if (m_hostAvailable)
+        return tr("None installed: callsigns and messages only");
     return DigitalVoiceWaveformSettings::backendLabel(
         DigitalVoiceWaveformSettings::backend());
 }

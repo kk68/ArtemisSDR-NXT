@@ -269,9 +269,15 @@ private:
     QAbstractButton* m_ax25Tab{nullptr};
     QAbstractButton* m_kissTab{nullptr};
     QAbstractButton* m_dstarTab{nullptr};
+    QAbstractButton* m_dmrTab{nullptr};
+    QAbstractButton* m_ysfTab{nullptr};
+    QAbstractButton* m_signalIdTab{nullptr};
     QWidget* m_aprsPage{nullptr};
     QWidget* m_terminalPage{nullptr};
     DStarModemPage* m_dstarPage{nullptr};
+    class DmrModemPage* m_dmrPage{nullptr};
+    class YsfModemPage* m_ysfPage{nullptr};
+    class SignalIdPage* m_signalIdPage{nullptr};
 #ifdef HAVE_MQTT
     QPointer<MqttClient> m_mqtt;
 #endif

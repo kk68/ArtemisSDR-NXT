@@ -149,6 +149,28 @@ public:
     DaxIqModel&       daxIqModel()       { return m_daxIqModel; }
     FlexWaveformModel& flexWaveformModel() { return m_flexWaveformModel; }
     DStarModel&        dstarModel()        { return m_dstarModel; }
+    // In-app D-STAR receive for host-DSP radios (SunSDR); see DStarHostSession.
+    bool dstarHostReceiveSupported() const;
+    bool startDStarHostReceive(QString* error = nullptr);
+    void stopDStarHostReceive();
+    class DStarHostSession* dstarHostSession() const { return m_dstarHost; }
+    // In-app DMR receive (SunSDR); see DmrHostSession. D-STAR, DMR and
+    // Fusion receive share the slice IQ tap: starting one stops the others.
+    bool dmrHostReceiveSupported() const;
+    bool startDmrHostReceive(QString* error = nullptr);
+    void stopDmrHostReceive();
+    class DmrHostSession* dmrHostSession();   // created on first use
+    // In-app Yaesu System Fusion (C4FM) receive (SunSDR); see YsfHostSession.
+    bool ysfHostReceiveSupported() const;
+    bool startYsfHostReceive(QString* error = nullptr);
+    void stopYsfHostReceive();
+    class YsfHostSession* ysfHostSession();   // created on first use
+    // Signal identification on slice A (SunSDR); see SignalIdSession. Shares
+    // the slice IQ tap with D-STAR, DMR and Fusion receive.
+    bool signalIdSupported() const;
+    bool startSignalId(QString* error = nullptr);
+    void stopSignalId();
+    class SignalIdSession* signalIdSession();   // created on first use
     const DigitalVoiceWaveformMetrics& digitalVoiceWaveformMetrics() const;
     DigitalVoiceWaveformHealth digitalVoiceWaveformHealth() const;
     QString digitalVoiceWaveformHealthName() const;
@@ -1650,6 +1672,11 @@ private:
     DaxIqModel          m_daxIqModel;
     FlexWaveformModel   m_flexWaveformModel;
     DStarModel          m_dstarModel{nullptr, true};
+    class DStarHostSession* m_dstarHost{nullptr};   // QObject child, created on first start
+    class DmrHostSession* m_dmrHost{nullptr};       // QObject child, created on first use
+    class YsfHostSession* m_ysfHost{nullptr};       // QObject child, created on first use
+    class SignalIdSession* m_signalId{nullptr};     // QObject child, created on first use
+    void refreshDStarHostAvailability();
 
     // NetCW stream — VITA-49 UDP delivery for low-latency CW keying
     quint32  m_netCwStreamId{0};

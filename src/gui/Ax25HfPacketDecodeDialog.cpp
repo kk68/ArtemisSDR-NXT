@@ -22,6 +22,9 @@
 #include "core/tnc/TncTerminal.h"
 #include "core/pms/PmsMailbox.h"
 #include "gui/DStarModemPage.h"
+#include "gui/DmrModemPage.h"
+#include "gui/YsfModemPage.h"
+#include "gui/SignalIdPage.h"
 #include "models/RadioModel.h"
 #include "models/SliceModel.h"
 #include "models/TransmitModel.h"
@@ -963,11 +966,17 @@ Ax25HfPacketDecodeDialog::Ax25HfPacketDecodeDialog(AudioEngine* audio,
     m_terminalTab = tabButton(QStringLiteral("Terminal"), false, tabsFrame);
     m_mailboxTab = tabButton(QStringLiteral("Mailbox"), false, tabsFrame);
     m_dstarTab = tabButton(QStringLiteral("D-STAR"), false, tabsFrame);
+    m_dmrTab = tabButton(QStringLiteral("DMR"), false, tabsFrame);
+    m_ysfTab = tabButton(QStringLiteral("Fusion"), false, tabsFrame);
+    m_signalIdTab = tabButton(QStringLiteral("Signal ID"), false, tabsFrame);
     m_ax25Tab->setEnabled(true);
     m_kissTab->setEnabled(true);
     m_terminalTab->setEnabled(true);
     m_mailboxTab->setEnabled(true);
     m_dstarTab->setEnabled(true);
+    m_dmrTab->setEnabled(true);
+    m_ysfTab->setEnabled(true);
+    m_signalIdTab->setEnabled(true);
     auto* tabGroup = new QButtonGroup(this);
     tabGroup->setExclusive(true);
     tabGroup->addButton(m_ax25Tab, 0);
@@ -975,11 +984,17 @@ Ax25HfPacketDecodeDialog::Ax25HfPacketDecodeDialog(AudioEngine* audio,
     tabGroup->addButton(m_terminalTab, 2);
     tabGroup->addButton(m_mailboxTab, 3);
     tabGroup->addButton(m_dstarTab, 4);
+    tabGroup->addButton(m_dmrTab, 5);
+    tabGroup->addButton(m_ysfTab, 6);
+    tabGroup->addButton(m_signalIdTab, 7);
     tabs->addWidget(m_ax25Tab, 1);
     tabs->addWidget(m_kissTab, 1);
     tabs->addWidget(m_terminalTab, 1);
     tabs->addWidget(m_mailboxTab, 1);
     tabs->addWidget(m_dstarTab, 1);
+    tabs->addWidget(m_dmrTab, 1);
+    tabs->addWidget(m_ysfTab, 1);
+    tabs->addWidget(m_signalIdTab, 1);
     root->addWidget(tabsFrame);
 
     m_tabStack = new QStackedWidget(bodyWidget());
@@ -1075,6 +1090,20 @@ Ax25HfPacketDecodeDialog::Ax25HfPacketDecodeDialog(AudioEngine* audio,
     m_tabStack->addWidget(buildMailboxPage());
     m_dstarPage = new DStarModemPage(m_radio, m_tabStack);
     m_tabStack->addWidget(m_dstarPage);
+    m_dmrPage = new DmrModemPage(m_radio, m_tabStack);
+    m_tabStack->addWidget(m_dmrPage);
+    m_ysfPage = new YsfModemPage(m_radio, m_tabStack);
+    m_tabStack->addWidget(m_ysfPage);
+    m_signalIdPage = new SignalIdPage(m_radio, m_tabStack);
+    m_tabStack->addWidget(m_signalIdPage);
+    connect(m_signalIdPage, &SignalIdPage::openModeTab, this, [this](sigid::Kind kind) {
+        QAbstractButton* tab = kind == sigid::Kind::Dmr ? m_dmrTab
+            : kind == sigid::Kind::Fusion ? m_ysfTab
+            : kind == sigid::Kind::Gmsk4800 ? m_dstarTab
+            : kind == sigid::Kind::Afsk1200 ? m_ax25Tab : nullptr;
+        if (tab)
+            tab->click();
+    });
 
     auto* logFrame = panel(QStringLiteral("LogFrame"), bodyWidget());
     m_logFrame = logFrame;
@@ -3530,7 +3559,9 @@ void Ax25HfPacketDecodeDialog::updateTabChrome(int index)
     // keep the log panel below their controls.
     QWidget* page = m_tabStack ? m_tabStack->widget(index) : nullptr;
     const bool terminal = page == m_terminalPage;
-    const bool dstar = page == m_dstarPage;
+    // DMR and Fusion share the D-STAR layout: their own status, no shared decode log.
+    const bool dstar = page == m_dstarPage || (m_dmrPage && page == m_dmrPage)
+        || (m_ysfPage && page == m_ysfPage) || (m_signalIdPage && page == m_signalIdPage);
     const bool aprs = page == m_aprsPage;
     const bool logVisible = !terminal && !dstar
         && (!aprs || m_diagnosticsDebugEnabled);

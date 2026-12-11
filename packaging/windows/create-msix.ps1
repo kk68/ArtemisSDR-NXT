@@ -321,6 +321,13 @@ New-Item -ItemType Directory -Path $resolvedPackageRoot -Force | Out-Null
 
 Copy-Item -Path (Join-Path $resolvedDeployDir "*") -Destination $resolvedPackageRoot -Recurse -Force
 
+# Digital-voice codec plugins are installed by the user and never shipped
+# (docs/dv-codec-plugins.md), even if one sits in the deploy folder.
+Get-ChildItem -LiteralPath $resolvedPackageRoot -Recurse -File -Include 'dvcodec*.dll', 'libdvcodec*' |
+    Remove-Item -Force
+$codecDir = Join-Path $resolvedPackageRoot 'codecs'
+if (Test-Path -LiteralPath $codecDir) { Remove-Item -LiteralPath $codecDir -Recurse -Force }
+
 # windeployqt may copy vc_redist.x64.exe for traditional installers. MSIX
 # packages carry the app-local CRT DLLs instead, so keep the redistributable
 # installer executable out of the package payload.

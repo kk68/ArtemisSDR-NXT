@@ -60,10 +60,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; under the product name.
 Source: "{#DEPLOY_DIR}\{#APP_SOURCE_EXE}"; DestDir: "{app}"; DestName: "{#APP_EXE}"; Flags: ignoreversion
 #ifdef VC_RUNTIME_DIR
-Source: "{#DEPLOY_DIR}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "{#APP_SOURCE_EXE},*.pdb,concrt140.dll,msvcp140*.dll,vccorlib140.dll,vcruntime140*.dll,vcomp140*.dll"
+Source: "{#DEPLOY_DIR}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "{#APP_SOURCE_EXE},*.pdb,concrt140.dll,msvcp140*.dll,vccorlib140.dll,vcruntime140*.dll,vcomp140*.dll,dvcodec*.dll,libdvcodec*,codecs\*"
 Source: "{#VC_RUNTIME_DIR}\*.dll"; DestDir: "{app}"; Flags: ignoreversion
 #else
-Source: "{#DEPLOY_DIR}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "{#APP_SOURCE_EXE},*.pdb"
+Source: "{#DEPLOY_DIR}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "{#APP_SOURCE_EXE},*.pdb,dvcodec*.dll,libdvcodec*,codecs\*"
 #endif
 ; Licence texts and third-party notices required by the GPL/LGPL and by the
 ; bundled components; licenses\SOURCE-OFFER.md says where the source is.

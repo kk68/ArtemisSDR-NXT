@@ -934,6 +934,13 @@ set(MODEL_SOURCES
     src/models/NavtexModel.cpp
     src/models/FlexWaveformModel.cpp
     src/models/DStarModel.cpp
+    src/models/DStarHostSession.cpp
+    src/models/DmrHostSession.cpp
+    src/models/DvCodecLibrary.cpp
+    src/models/DvSpeechPlayer.cpp
+    src/models/DvIqRecorder.cpp
+    src/models/YsfHostSession.cpp
+    src/models/SignalIdSession.cpp
     src/models/DigitalVoiceWaveformHistory.cpp
     src/models/BandSettings.cpp
     src/models/BandPlanManager.cpp
@@ -1006,6 +1013,9 @@ set(GUI_SOURCES
     src/gui/Ax25HfPacketDecodeDialog.cpp
     src/gui/DStarAccessibility.cpp
     src/gui/DStarModemPage.cpp
+    src/gui/DmrModemPage.cpp
+    src/gui/YsfModemPage.cpp
+    src/gui/SignalIdPage.cpp
     src/gui/AprsMessagesDialog.cpp
     src/gui/AprsSymbolIcons.cpp
     src/gui/FlexControlDialog.cpp
@@ -1885,6 +1895,21 @@ if(DEFINED ENV{SOURCE_DATE_EPOCH})
     message(STATUS "Reproducible build: honoring SOURCE_DATE_EPOCH=$ENV{SOURCE_DATE_EPOCH}")
 endif()
 
+# Host-side 4FSK digital-voice receivers (SunSDR and other host-DSP radios):
+# DMR Tier II and Yaesu System Fusion (C4FM), sharing one 4800-baud front
+# end. Demodulation, framing and signalling FEC in the app; no voice codec.
+add_library(aether_dmr_host STATIC
+    ${CMAKE_SOURCE_DIR}/src/core/fsk4/Fsk4FrontEnd.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/dmr/DmrFec.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/dmr/DmrIqReceiver.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/ysf/YsfFec.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/ysf/YsfIqReceiver.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/sigid/SignalClassifier.cpp)
+target_include_directories(aether_dmr_host PUBLIC ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(aether_dmr_host PUBLIC cxx_std_20)
+set_target_properties(aether_dmr_host PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+target_link_libraries(aethercore PUBLIC aether_dmr_host)
+
 if((UNIX OR WIN32) AND ENABLE_DSTAR)
     target_compile_definitions(AetherSDR PRIVATE AETHER_ENABLE_DIGITAL_VOICE_HELPER)
 
@@ -1912,6 +1937,17 @@ if((UNIX OR WIN32) AND ENABLE_DSTAR)
             -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
         target_link_libraries(aether_crdv PUBLIC m)
     endif()
+
+    # Host-side D-STAR receiver (SunSDR and other host-DSP radios): GMSK
+    # demodulation in the app, CRDV for header/framing. No AMBE codec.
+    add_library(aether_dstar_host STATIC
+        ${CMAKE_SOURCE_DIR}/src/core/dstar/DStarIqReceiver.cpp)
+    target_include_directories(aether_dstar_host PUBLIC ${CMAKE_SOURCE_DIR}/src)
+    target_compile_features(aether_dstar_host PUBLIC cxx_std_20)
+    set_target_properties(aether_dstar_host PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+    target_link_libraries(aether_dstar_host PUBLIC crdv::crdv)
+    target_link_libraries(aethercore PUBLIC aether_dstar_host)
+    target_compile_definitions(aethercore PUBLIC AETHER_HAVE_DSTAR_HOST)
     set(DIGITAL_VOICE_WAVEFORM_SOURCES
         ${DIGITAL_VOICE_WAVEFORM_DIR}/SmartSDR_Interface/aether_dstar_protocol.c
         ${DIGITAL_VOICE_WAVEFORM_DIR}/SmartSDR_Interface/cmd_basics.c
@@ -2119,6 +2155,7 @@ endif()
 # gui translation units today (e.g. hidapi via MainWindow_Controllers.cpp).
 target_include_directories(aethercore PUBLIC
     src/
+    ${CMAKE_SOURCE_DIR}/sdk
     ${RNNOISE_DIR}/include
     ${RNNOISE_DIR}/src
     ${GGMORSE_DIR}/include
