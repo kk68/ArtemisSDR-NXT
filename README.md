@@ -2,7 +2,7 @@
 
 *Open source. Native protocols. One app for SunSDR2, ANAN and more.*
 
-**Current version: v1.0.5**
+**Current version: v1.0.6**
 
 ⬇️ [**Download Latest Release**](https://github.com/kk68/ArtemisSDR-NXT/releases/latest)  ·  📘 [**Quick Start Guide**](START_HERE.md)  ·  📝 [What's new](CHANGELOG.md)  ·  💬 [Discussions](https://github.com/kk68/ArtemisSDR-NXT/discussions)  ·  🐛 [Issues](https://github.com/kk68/ArtemisSDR-NXT/issues)
 
@@ -20,6 +20,23 @@ ArtemisSDR-NXT is maintained by Kosta Kanchev (K0KOZ). It is based on
 client by Jeremy (KK7GWY) and the AetherSDR contributors, and is released under
 the GPL v3. It is the C++ successor to K0KOZ's Thetis-based
 [ArtemisSDR](https://github.com/kk68/ArtemisSDR).
+
+### What's new in v1.0.6
+
+- **Digital voice receive on the SunSDR2 DX**, decoded in the app from slice
+  A, with no external modem: **DMR** (Tier II: talker and talkgroup IDs, time
+  slot, colour code, call log), **System Fusion** (callsigns, repeaters, DG-ID)
+  and **D-STAR** (header and message). Receive only.
+- **Voice through an optional codec plugin you install yourself.** The app
+  ships no AMBE codec (see [Digital voice, codecs and monitoring](#digital-voice-codecs-and-monitoring)).
+  While DMR or Fusion receive runs, the raw digital audio is never played:
+  you hear decoded speech or silence.
+- **Signal ID tab**: listens on slice A and names each transmission (FM with
+  CTCSS, APRS/AX.25 with the decoded packet, DMR, Fusion, P25 phase 1 with its
+  NAC, 9600-baud packet, and others), with the evidence.
+- **Out-of-band (GEN) frequencies are restored at start-up** on the SunSDR,
+  up to 184.32 MHz; before, anything above 148 MHz fell back to a band
+  default.
 
 ### What's new in v1.0.5
 

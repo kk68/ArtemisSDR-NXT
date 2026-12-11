@@ -5,6 +5,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [1.0.6] — 2026-12-11
+
+### Added
+- **DMR, System Fusion and D-STAR receive on the SunSDR2 DX**, decoded in the
+  app from slice A's IQ. DMR Tier II: talker and talkgroup IDs, time slot,
+  colour code, call log. Fusion: callsigns, repeaters, DG-ID. D-STAR: header
+  and message. Receive only.
+- **Voice through a user-installed codec plugin** (`sdk/dvcodec`, MIT). No
+  codec is included or shipped. While DMR or Fusion receive runs, slice A
+  plays decoded speech or silence, never the raw digital audio. Encrypted DMR
+  calls are flagged and their voice is never passed to the codec.
+- **Signal ID tab**: names each transmission on slice A with the evidence:
+  FM with CTCSS, APRS/AX.25 (decoded), DMR, Fusion, P25 phase 1 (NAC and data
+  units), 9600-baud packet, and others.
+
+### Fixed
+- **Out-of-band (GEN) frequencies on the SunSDR** are restored at start-up up
+  to 184.32 MHz; anything above 148 MHz used to fall back to a band default.
+
 ## [1.0.5] — 2026-12-11
 
 ### Fixed
